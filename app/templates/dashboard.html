@@ -5,6 +5,7 @@
 <head>
 
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
 
     <title>OmniStream-AI | Temporal Dashboard</title>
 
@@ -379,56 +380,15 @@
             </div>
             
 <!-- TAB 4: Experimental Feed -->
-<div
-    class="tab-pane fade"
-    id="experimental-view"
-    role="tabpanel"
-    aria-labelledby="experimental-tab">
-
-    <div class="d-flex justify-content-between
-                align-items-center border-bottom pb-3 mb-4">
-        <div>
-            <h4 class="text-primary mb-1">
-                Experimental Recommendation Feed
-            </h4>
-            <p class="text-muted mb-0">
-                Inspect extracted interests and generated search queries.
-            </p>
-        </div>
-        <span class="badge bg-secondary">
-            Query Testing
-        </span>
+<div class="tab-pane fade" id="experimental-view" role="tabpanel" aria-labelledby="experimental-tab">
+    <div class="border-bottom pb-3 mb-4">
+        <h4 class="text-primary">Your Personalized Feed</h4>
+        <p class="text-muted">Discover content based on your Reddit and YouTube interests.</p>
+        <button type="button" id="generate-experimental-queries" class="btn btn-primary">Generate Personalized Feed</button>
+        <div id="experimental-query-status" class="mt-3 text-muted" role="status" aria-live="polite">Ready to generate your feed.</div>
     </div>
-
-    <div class="card shadow-sm">
-        <div class="card-body p-4">
-            <h5>Query Generation Debugger</h5>
-            <p class="text-muted">
-                Test keyword extraction before retrieving
-                or ranking recommendations.
-            </p>
-
-            <button
-                type="button"
-                id="generate-experimental-queries"
-                class="btn btn-primary">
-                Generate Test Queries
-            </button>
-
-            <div id="experimental-query-status"
-                 class="mt-3 text-muted"
-                 role="status"
-                 aria-live="polite">
-                Ready to test.
-            </div>
-
-            <div id="experimental-query-results"
-                 class="mt-4">
-            </div>
-        </div>
-    </div>
+    <div id="experimental-query-results"></div>
 </div>
-
 
         </div>
 
@@ -800,81 +760,136 @@
 
     }
 
-const experimentalButton = document.getElementById(
-    "generate-experimental-queries"
-);
+// Experimental feed: all external text is rendered as text, not HTML.
+(() => {
+    const button = document.getElementById('generate-experimental-queries');
+    const status = document.getElementById('experimental-query-status');
+    const results = document.getElementById('experimental-query-results');
+    if (!button || !status || !results) return;
 
-const experimentalStatus = document.getElementById(
-    "experimental-query-status"
-);
-
-const experimentalResults = document.getElementById(
-    "experimental-query-results"
-);
-
-if (experimentalButton) {
-    experimentalButton.addEventListener("click", async () => {
-        experimentalButton.disabled = true;
-        experimentalStatus.textContent = "Generating queries...";
-        experimentalResults.replaceChildren();
-
+    function element(tag, classes, text) {
+        const node = document.createElement(tag);
+        node.className = classes || '';
+        if (text != null) node.textContent = String(text);
+        return node;
+    }
+    function safeUrl(value) {
         try {
-            const response = await fetch(
-                "/api/dashboard/experimental/queries",
-                { credentials: "same-origin" }
-            );
-
+            const url = new URL(value);
+            return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+        } catch { return null; }
+    }
+    function thumbnailUrls(item) {
+        const urls = [];
+        const match = /^youtube:([A-Za-z0-9_-]{11})$/.exec(item.canonical_identity || '');
+        if (match) urls.push(`https://i.ytimg.com/vi/${match[1]}/hqdefault.jpg`);
+        const retrieved = safeUrl(item.image_url);
+        if (retrieved) urls.push(retrieved);
+        return [...new Set(urls)];
+    }
+    function previewLabel(item) {
+        const identity = String(item.canonical_identity || '');
+        if (identity.startsWith('youtube:')) return ['bi-youtube', 'YouTube video'];
+        if (identity.startsWith('reddit:')) return ['bi-reddit', 'Reddit post'];
+        if (/\.pdf(?:$|[?#])/i.test(item.url || '')) return ['bi-file-earmark-pdf', 'PDF document'];
+        return ['bi-file-earmark-text', 'Web content'];
+    }
+    function score(value) {
+        return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : 'N/A';
+    }
+    function render(data) {
+        const items = Array.isArray(data.candidate_recommendations) ? data.candidate_recommendations : [];
+        const queries = Array.isArray(data.queries) ? data.queries : [];
+        const metrics = element('div', 'row row-cols-2 row-cols-md-4 g-3 mb-4');
+        for (const [label, value] of [['Reddit interactions', data.reddit_count ?? 0], ['YouTube interactions', data.youtube_count ?? 0], ['Search interests', queries.length], ['Recommendations', items.length]]) {
+            const col = element('div', 'col');
+            const card = element('div', 'card h-100 shadow-sm border-0 p-3 text-center');
+            card.append(element('div', 'h3 text-primary mb-1', value), element('div', 'small text-muted', label));
+            col.append(card); metrics.append(col);
+        }
+        results.append(metrics, element('h5', 'mb-3', 'Your search interests'));
+        const tags = element('div', 'd-flex flex-wrap gap-2 mb-4');
+        for (const query of queries) tags.append(element('span', 'badge rounded-pill bg-light text-dark border p-2 text-wrap', query.query || 'Unknown interest'));
+        if (!queries.length) tags.append(element('p', 'text-muted', 'No search interests generated.'));
+        results.append(tags, element('h5', 'mb-3', 'Recommended for you'));
+        const grid = element('div', 'row row-cols-1 row-cols-md-2 row-cols-xl-3 g-4 mb-4');
+        for (const item of items) {
+            const col = element('div', 'col');
+            const card = element('article', 'card h-100 shadow-sm border-0 overflow-hidden');
+            const preview = element('div', 'bg-body-secondary d-flex align-items-center justify-content-center');
+            preview.style.height = '180px';
+            const [previewIcon, previewText] = previewLabel(item);
+            const fallback = element('div', 'text-muted small text-center');
+            fallback.append(element('i', `bi ${previewIcon} fs-2 d-block mb-2`), element('span', '', previewText + ' · No preview available'));
+            preview.append(fallback);
+            const imageUrls = thumbnailUrls(item);
+            if (imageUrls.length) {
+                const img = element('img', 'w-100 h-100');
+                img.alt = ''; img.decoding = 'async';
+                img.referrerPolicy = 'no-referrer';
+                img.style.objectFit = 'cover';
+                // Keep a layout box while loading; hidden lazy images may never load.
+                preview.style.position = 'relative';
+                img.style.position = 'absolute';
+                img.style.inset = '0';
+                img.style.opacity = '0';
+                let nextImage = 0;
+                function tryNextImage() {
+                    if (nextImage >= imageUrls.length) { img.remove(); return; }
+                    img.src = imageUrls[nextImage++];
+                }
+                img.addEventListener('load', () => { fallback.hidden = true; img.style.opacity = '1'; });
+                img.addEventListener('error', tryNextImage);
+                preview.append(img);
+                tryNextImage();
+            }
+            const body = element('div', 'card-body d-flex flex-column gap-2');
+            body.append(element('div', 'small text-muted text-break', `#${item.personalized_rank ?? '–'} · ${item.source_domain || 'Web'}`));
+            body.append(element('h6', 'card-title text-break mb-0', item.title || 'Untitled content'));
+            body.append(element('p', 'small text-muted text-break mb-1', item.snippet || 'No description available.'));
+            body.append(element('p', 'small mb-1 text-break', `Matched interest: ${item.matched_query || 'Personalized interest'}`));
+            if (item.language_status === 'matched') body.append(element('div', 'small text-success', `Language match: ${item.requested_language}`));
+            if (item.publication_date) body.append(element('div', 'small text-muted', `Content date: ${item.publication_date}${item.publication_date_source === 'search_snippet_proxy' ? ' (search estimate)' : ''}`));
+            const details = element('details', 'small text-muted mb-2');
+            details.append(element('summary', '', `Ranking score: ${score(item.final_score)}`), element('div', '', `Semantic relevance: ${score(item.semantic_score)}`), element('div', '', `Original score: ${score(item.original_final_score)}`), element('div', '', `Freshness adjustment: ${score(item.freshness_adjustment)}`), element('div', '', `Language adjustment: ${score(item.language_adjustment)}`));
+            body.append(details);
+            const url = safeUrl(item.url);
+            if (url) {
+                const link = element('a', 'btn btn-outline-primary mt-auto', 'View content');
+                link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; body.append(link);
+            } else body.append(element('span', 'small text-muted mt-auto', 'Content link unavailable'));
+            card.append(preview, body); col.append(card); grid.append(col);
+        }
+        if (items.length) results.append(grid);
+        else results.append(element('div', 'alert alert-info', 'No eligible recommendations were found. Check the diagnostics below or try again later.'));
+        const diagnostics = element('details', 'card shadow-sm p-3 mb-4');
+        diagnostics.append(element('summary', 'fw-semibold', 'Pipeline diagnostics'));
+        const pre = element('pre', 'small bg-light p-3 mt-3 mb-0');
+        pre.style.whiteSpace = 'pre-wrap'; pre.style.overflowWrap = 'anywhere';
+        pre.textContent = JSON.stringify({retrieval: data.retrieval_summary, filtering: data.filtering_summary, context: data.context_summary, diversity: data.diversity_summary}, null, 2);
+        diagnostics.append(pre); results.append(diagnostics);
+    }
+    button.addEventListener('click', async () => {
+        button.disabled = true;
+        button.replaceChildren(element('span', 'spinner-border spinner-border-sm me-2'), document.createTextNode('Generating feed…'));
+        status.className = 'mt-3 text-muted';
+        status.textContent = 'Analyzing interests, retrieving content and ranking recommendations. This may take a minute.';
+        results.replaceChildren();
+        try {
+            const response = await fetch('/api/dashboard/experimental/queries?retrieve=1&rerank=1&filter=1&context=1&diversify=1', {credentials: 'same-origin', cache: 'no-store'});
+            if (!(response.headers.get('content-type') || '').includes('application/json')) throw new Error('Unexpected server response. Check your login and server logs.');
             const data = await response.json();
-
-            if (!response.ok || !data.success) {
-                throw new Error(
-                    data.error || "Unable to generate queries."
-                );
-            }
-
-            experimentalStatus.textContent =
-                `Analyzed ${data.source_count || 0} interactions.`;
-
-            if (!data.queries || data.queries.length === 0) {
-                experimentalResults.textContent =
-                    "No search queries could be generated.";
-                return;
-            }
-
-            data.queries.forEach((item, index) => {
-                const card = document.createElement("div");
-                card.className = "card mb-3 border-0 bg-light";
-
-                const body = document.createElement("div");
-                body.className = "card-body";
-
-                const heading = document.createElement("h6");
-                heading.className = "text-primary";
-                heading.textContent = `Query ${index + 1}`;
-
-                const query = document.createElement("p");
-                query.className = "fw-semibold mb-2";
-                query.textContent = item.query || "";
-
-                const keywords = document.createElement("p");
-                keywords.className = "small text-muted mb-0";
-                keywords.textContent =
-                    "Keywords: " + (item.keywords || []).join(", ");
-
-                body.append(heading, query, keywords);
-                card.appendChild(body);
-                experimentalResults.appendChild(card);
-            });
-
+            if (!response.ok || !data.success) throw new Error(data.error || `Request failed (${response.status})`);
+            render(data);
+            status.textContent = `Analyzed ${data.source_count ?? 0} interactions. Returned ${data.candidate_recommendations?.length ?? 0} recommendations.`;
         } catch (error) {
-            experimentalStatus.textContent =
-                `Error: ${error.message}`;
+            results.replaceChildren();
+            status.className = 'mt-3 text-danger'; status.textContent = `Unable to generate feed: ${error.message}`;
         } finally {
-            experimentalButton.disabled = false;
+            button.disabled = false; button.textContent = 'Generate Personalized Feed';
         }
     });
-}
-
+})();
 </script>
 
 </body>
