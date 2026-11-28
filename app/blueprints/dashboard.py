@@ -12,7 +12,9 @@ from app.services.content_service import ContentService
 
 from app.services.topic_grouping import group_interactions
 from app.services.interest_extractor import extract_interests
-from app.services.preference_weighting import weight_preferences
+from app.services.adaptive_preference_weighting import weight_preferences
+
+from app.services.unified_history_service import UnifiedHistoryService
 from app.services.query_generator import generate_queries
 from app.services.experimental_retrieval import retrieve_candidates
 from app.services.experimental_reranking import rerank_candidates
@@ -180,106 +182,117 @@ def ingest_reddit():
 # EXPERIMENTAL PERSONALIZED RECOMMENDATION ENDPOINT
 # ==========================================================
 
+
 @dashboard_bp.route('/experimental/queries', methods=['GET'])
 def experimental_queries():
-    """
-    Experimental recommendation pipeline.
-
-    Includes:
-    - Cross-platform interaction history
-    - Semantic topic grouping
-    - Interest extraction
-    - Temporal preference weighting
-    - Personalized query generation
-    - Content retrieval
-    - Semantic reranking
-    - Duplicate and consumed-content filtering
-    - Freshness and language-aware ranking
-    - MMR diversity ranking
-    """
 
     if 'reddit_credentials' not in session:
 
         return jsonify({
             'success': False,
-            'error': 'Connect Reddit to test search queries.'
+            'error': 'Connect Reddit to generate recommendations.'
         }), 401
 
     try:
 
-        # --------------------------------------------------
-        # 1. Fetch Reddit interaction history.
-        # --------------------------------------------------
+        # --------------------------------------
+        # 1. Resolve existing session identity
+        # --------------------------------------
 
-        reddit_service = RedditService(
-            session['reddit_credentials']
+        reddit_credentials = session[
+            'reddit_credentials'
+        ]
+
+        youtube_credentials = session.get(
+            'youtube_credentials'
         )
 
-        reddit_history = (
-            reddit_service.fetch_history(limit=15)
-            or []
+        reddit_username = (
+            reddit_credentials.get('username')
+            or reddit_credentials.get('reddit_username')
         )
 
-        # --------------------------------------------------
-        # 2. Fetch YouTube interaction history.
-        # --------------------------------------------------
+        user_identifier = (
+            session.get('user_identifier')
+            or reddit_username
+        )
 
-        youtube_history = []
+        if not reddit_username or (
+            user_identifier != reddit_username
+        ):
 
-        if session.get('youtube_credentials'):
+            return jsonify({
+                'success': False,
+                'error': 'Invalid session identity. Reconnect Reddit.'
+            }), 400
 
-            try:
+        # --------------------------------------
+        # 2. Fetch unified interaction history
+        # --------------------------------------
 
-                youtube_history = (
-                    YouTubeService.fetch_liked_videos(
-                        session['youtube_credentials'],
-                        limit=15
-                    )
-                    or []
-                )
+        unified_service = UnifiedHistoryService()
 
-            except Exception:
+        history_result = unified_service.fetch_history(
+            user_identifier=user_identifier,
+            reddit_credentials=reddit_credentials,
+            youtube_credentials=youtube_credentials,
+            live_limit=50,
+            history_limit=100,
+            processing_limit=250
+        )
 
-                logging.exception(
-                    'YouTube history fetch failed'
-                )
+        history = history_result[
+            "interactions"
+        ]
 
-        # --------------------------------------------------
-        # 3. Combine interaction history.
-        # --------------------------------------------------
+        consumed_history = history_result[
+            "unique_interactions"
+        ]
 
-        history = reddit_history + youtube_history
+        history_summary = history_result[
+            "summary"
+        ]
 
-        # --------------------------------------------------
-        # 4. Semantic topic grouping.
-        # --------------------------------------------------
+        if not history:
+
+            return jsonify({
+                'success': False,
+                'error': 'No interaction history available.',
+                'history_summary': history_summary
+            }), 422
+
+        # --------------------------------------
+        # 3. Semantic topic grouping
+        # --------------------------------------
 
         topic_groups = group_interactions(
             history
         )
 
-        # --------------------------------------------------
-        # 5. Extract meaningful user interests.
-        # --------------------------------------------------
+        # --------------------------------------
+        # 4. Interest extraction
+        # --------------------------------------
 
         interest_profiles = extract_interests(
             topic_groups
         )
 
-        # --------------------------------------------------
-        # 6. Apply recent and long-term preference weighting.
-        # --------------------------------------------------
+        # --------------------------------------
+        # 5. Adaptive preference weighting
+        # --------------------------------------
 
         preference_results = weight_preferences(
             topic_groups,
             interest_profiles
         )
 
-        interest_profiles = preference_results["profiles"]
+        interest_profiles = preference_results[
+            "profiles"
+        ]
 
-        # --------------------------------------------------
-        # 7. Generate personalized search queries.
-        # --------------------------------------------------
+        # --------------------------------------
+        # 6. Search query generation
+        # --------------------------------------
 
         queries = generate_queries(
             interest_profiles,
@@ -287,9 +300,9 @@ def experimental_queries():
             max_queries=5
         )
 
-        # --------------------------------------------------
-        # 8. Initialize retrieval results.
-        # --------------------------------------------------
+        # --------------------------------------
+        # 7. Initialize recommendation stages
+        # --------------------------------------
 
         retrieval_results = {
             "candidates": [],
@@ -298,20 +311,12 @@ def experimental_queries():
             }
         }
 
-        # --------------------------------------------------
-        # 9. Initialize filtering results.
-        # --------------------------------------------------
-
         filtering_results = {
             "summary": {
                 "status": "not_requested"
             },
             "removed_candidates": []
         }
-
-        # --------------------------------------------------
-        # 10. Initialize context ranking results.
-        # --------------------------------------------------
 
         context_results = {
             "summary": {
@@ -320,10 +325,6 @@ def experimental_queries():
             "rejected_candidates": []
         }
 
-        # --------------------------------------------------
-        # 11. Initialize diversity results.
-        # --------------------------------------------------
-
         diversity_results = {
             "summary": {
                 "status": "not_requested"
@@ -331,9 +332,9 @@ def experimental_queries():
             "rejected_candidates": []
         }
 
-        # --------------------------------------------------
-        # 12. Retrieve content using Google Custom Search.
-        # --------------------------------------------------
+        # --------------------------------------
+        # 8. Candidate retrieval
+        # --------------------------------------
 
         if request.args.get("retrieve") == "1":
 
@@ -342,9 +343,9 @@ def experimental_queries():
                 results_per_query=10
             )
 
-            # ----------------------------------------------
-            # 13. Apply semantic reranking.
-            # ----------------------------------------------
+            # ----------------------------------
+            # 9. Semantic reranking
+            # ----------------------------------
 
             if request.args.get("rerank") == "1":
 
@@ -354,66 +355,110 @@ def experimental_queries():
                     )
                 )
 
-                # ------------------------------------------
-                # 14. Remove duplicate and consumed content.
-                # ------------------------------------------
+                # ------------------------------
+                # 10. Consumed-content filtering
+                # ------------------------------
 
                 if request.args.get("filter") == "1":
 
                     filtering_results = filter_candidates(
                         retrieval_results["candidates"],
-                        history
+                        consumed_history
                     )
 
                     retrieval_results["candidates"] = (
                         filtering_results["candidates"]
                     )
 
-                    # --------------------------------------
-                    # 15. Apply freshness and language-aware
-                    #     ranking before diversity selection.
-                    # --------------------------------------
+                # ------------------------------
+                # 11. Context-aware ranking
+                # ------------------------------
 
-                    if request.args.get("context") == "1":
+                if request.args.get("context") == "1":
 
-                        context_results = apply_context_ranking(
-                            retrieval_results["candidates"]
-                        )
+                    context_results = apply_context_ranking(
+                        retrieval_results["candidates"]
+                    )
 
-                        retrieval_results["candidates"] = (
-                            context_results["candidates"]
-                        )
+                    retrieval_results["candidates"] = (
+                        context_results["candidates"]
+                    )
 
-                    # --------------------------------------
-                    # 16. Apply MMR diversity ranking.
-                    # --------------------------------------
+                # ------------------------------
+                # 12. Diversity ranking
+                # ------------------------------
 
-                    if request.args.get("diversify") == "1":
+                if request.args.get("diversify") == "1":
 
-                        diversity_results = diversify_candidates(
-                            retrieval_results["candidates"],
-                            top_k=20
-                        )
+                    diversity_results = diversify_candidates(
+                        retrieval_results["candidates"],
+                        top_k=20
+                    )
 
-                        retrieval_results["candidates"] = (
-                            diversity_results["candidates"]
-                        )
+                    retrieval_results["candidates"] = (
+                        diversity_results["candidates"]
+                    )
 
-        # --------------------------------------------------
-        # 17. Return complete experimental results.
-        # --------------------------------------------------
+        # --------------------------------------
+        # 13. Return diagnostic JSON
+        # --------------------------------------
 
         return jsonify({
 
             'success': True,
 
+            # Existing frontend-compatible fields
+
             'source_count': len(history),
 
-            'reddit_count': len(reddit_history),
+            'reddit_count': history_summary[
+                "reddit_count"
+            ],
 
-            'youtube_count': len(youtube_history),
+            'youtube_count': history_summary[
+                "youtube_count"
+            ],
+
+            # New historical retrieval statistics
+
+            'history_summary': history_summary,
+
+            'live_interaction_count': (
+                history_summary["total_live_count"]
+            ),
+
+            'historical_interaction_count': (
+                history_summary["total_historical_count"]
+            ),
+
+            'combined_interaction_count': (
+                history_summary["combined_count"]
+            ),
+
+            'unique_interaction_count': (
+                history_summary["unique_count"]
+            ),
+
+            'duplicates_removed': (
+                history_summary["duplicates_removed"]
+            ),
+
+            'processed_interaction_count': (
+                history_summary["processed_count"]
+            ),
+
+            'deduplication_summary': (
+                history_summary["deduplication_summary"]
+            ),
+
+            'processing_summary': (
+                history_summary["processing_summary"]
+            ),
+
+            # Topic grouping
 
             'topic_groups': [
+
                 {
                     'topic': group['topic'],
 
@@ -434,44 +479,50 @@ def experimental_queries():
                 for group in topic_groups
             ],
 
+            # Interest profiles
+
             'interest_profiles': interest_profiles,
 
             'preference_summary': (
-                preference_results['summary']
+                preference_results["summary"]
             ),
+
+            # Generated queries
 
             'queries': queries,
 
+            # Recommendation results
+
             'candidate_recommendations': (
-                retrieval_results['candidates']
+                retrieval_results["candidates"]
             ),
 
             'retrieval_summary': (
-                retrieval_results['summary']
+                retrieval_results["summary"]
             ),
 
             'filtering_summary': (
-                filtering_results['summary']
+                filtering_results["summary"]
             ),
 
             'removed_candidates': (
-                filtering_results['removed_candidates']
+                filtering_results["removed_candidates"]
             ),
 
             'context_summary': (
-                context_results['summary']
+                context_results["summary"]
             ),
 
             'context_rejected_candidates': (
-                context_results['rejected_candidates']
+                context_results["rejected_candidates"]
             ),
 
             'diversity_summary': (
-                diversity_results['summary']
+                diversity_results["summary"]
             ),
 
             'diversity_rejected_candidates': (
-                diversity_results['rejected_candidates']
+                diversity_results["rejected_candidates"]
             )
         })
 
@@ -485,10 +536,10 @@ def experimental_queries():
     except Exception:
 
         logging.exception(
-            'Experimental query preview failed'
+            'Experimental recommendation generation failed'
         )
 
         return jsonify({
             'success': False,
-            'error': 'Unable to generate query preview.'
+            'error': 'Unable to generate recommendations.'
         }), 500

@@ -383,7 +383,7 @@
 <div class="tab-pane fade" id="experimental-view" role="tabpanel" aria-labelledby="experimental-tab">
     <div class="border-bottom pb-3 mb-4">
         <h4 class="text-primary">Your Personalized Feed</h4>
-        <p class="text-muted">Discover content based on your Reddit and YouTube interests.</p>
+        <p class="text-muted">Discover content based on your live Reddit and YouTube interests and stored interaction history.</p>
         <button type="button" id="generate-experimental-queries" class="btn btn-primary">Generate Personalized Feed</button>
         <div id="experimental-query-status" class="mt-3 text-muted" role="status" aria-live="polite">Ready to generate your feed.</div>
     </div>
@@ -801,13 +801,76 @@
         const items = Array.isArray(data.candidate_recommendations) ? data.candidate_recommendations : [];
         const queries = Array.isArray(data.queries) ? data.queries : [];
         const metrics = element('div', 'row row-cols-2 row-cols-md-4 g-3 mb-4');
-        for (const [label, value] of [['Reddit interactions', data.reddit_count ?? 0], ['YouTube interactions', data.youtube_count ?? 0], ['Search interests', queries.length], ['Recommendations', items.length]]) {
+        const count = value => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : 'N/A';
+        for (const [label, value] of [
+            ['Live interactions', data.live_interaction_count],
+            ['Historical interactions', data.historical_interaction_count],
+            ['Combined interactions', data.combined_interaction_count],
+            ['Duplicates removed', data.duplicates_removed],
+            ['Unique interactions', data.unique_interaction_count],
+            ['Analyzed interactions', data.processed_interaction_count ?? data.source_count],
+            ['Reddit analyzed', data.reddit_count],
+            ['YouTube analyzed', data.youtube_count],
+            ['Search interests', queries.length],
+            ['Recommendations', items.length]
+        ]) {
             const col = element('div', 'col');
             const card = element('div', 'card h-100 shadow-sm border-0 p-3 text-center');
-            card.append(element('div', 'h3 text-primary mb-1', value), element('div', 'small text-muted', label));
+            card.append(element('div', 'h3 text-primary mb-1', count(value)), element('div', 'small text-muted', label));
             col.append(card); metrics.append(col);
         }
-        results.append(metrics, element('h5', 'mb-3', 'Your search interests'));
+        results.append(metrics);
+        const history = data.history_summary || {};
+        if (history.status === 'partial_success') {
+            results.append(element('div', 'alert alert-warning', 'Some history sources were unavailable. Recommendations use the available data.'));
+        }
+        const excluded = data.processing_summary?.excluded_count;
+        if (Number.isFinite(excluded) && excluded > 0) {
+            results.append(element('p', 'small text-muted', `${excluded} older or undated records were excluded from analysis but retained for consumed-content filtering.`));
+        }
+        const panel = element('section', 'card shadow-sm border-0 p-3 mb-4');
+        function distribution(title, entries, format) {
+            panel.append(element('h6', 'mb-2', title));
+            const valid = entries.every(([, value]) => Number.isFinite(value) && value >= 0);
+            const total = valid ? entries.reduce((sum, [, value]) => sum + value, 0) : 0;
+            if (total > 0) {
+                const bar = element('div', 'progress mb-2');
+                bar.style.height = '12px';
+                bar.setAttribute('aria-hidden', 'true');
+                for (const [, value, color] of entries) {
+                    const segment = element('div', `progress-bar ${color}`);
+                    segment.style.width = `${100 * value / total}%`;
+                    bar.append(segment);
+                }
+                panel.append(bar);
+            }
+            const legend = element('div', 'd-flex flex-wrap gap-3 small mb-3');
+            for (const [label, value, color] of entries) {
+                const entry = element('span', 'd-inline-flex align-items-center gap-1');
+                const dot = element('span', `${color} rounded-circle d-inline-block`);
+                dot.style.width = dot.style.height = '10px';
+                entry.append(dot, document.createTextNode(`${label}: ${Number.isFinite(value) && value >= 0 ? format(value) : 'N/A'}`));
+                legend.append(entry);
+            }
+            panel.append(legend);
+        }
+        distribution('Analyzed interaction sources', [
+            ['Reddit', data.reddit_count, 'bg-warning'],
+            ['YouTube', data.youtube_count, 'bg-danger']
+        ], count);
+        const pref = data.preference_summary || {};
+        if (pref.mode === 'frequency_fallback') {
+            panel.append(element('h6', 'mb-2', 'Preference weighting'), element('p', 'small text-muted', 'Frequency-based fallback: no usable timestamps.'));
+        } else {
+            distribution('Adaptive preference weighting', [
+                ['Recent (0–7 days)', pref.recent_weight, 'bg-success'],
+                ['Long-term (>7–30 days)', pref.long_term_weight, 'bg-primary'],
+                ['Historical (>30 days)', pref.historical_weight, 'bg-secondary']
+            ], value => `${Number((value * 100).toFixed(2))}%`);
+        }
+        panel.append(element('p', 'small text-muted mb-1', `Temporal counts: ${count(pref.recent_count)} recent · ${count(pref.long_term_count)} long-term · ${count(pref.historical_count)} historical · ${count(pref.unknown_timestamp_count)} unknown`));
+        panel.append(element('p', 'small text-muted mb-0', 'Time windows use available timestamp proxies; weights are preference allocations, not accuracy scores.'));
+        results.append(panel, element('h5', 'mb-3', 'Your search interests'));
         const tags = element('div', 'd-flex flex-wrap gap-2 mb-4');
         for (const query of queries) tags.append(element('span', 'badge rounded-pill bg-light text-dark border p-2 text-wrap', query.query || 'Unknown interest'));
         if (!queries.length) tags.append(element('p', 'text-muted', 'No search interests generated.'));
@@ -866,7 +929,7 @@
         diagnostics.append(element('summary', 'fw-semibold', 'Pipeline diagnostics'));
         const pre = element('pre', 'small bg-light p-3 mt-3 mb-0');
         pre.style.whiteSpace = 'pre-wrap'; pre.style.overflowWrap = 'anywhere';
-        pre.textContent = JSON.stringify({retrieval: data.retrieval_summary, filtering: data.filtering_summary, context: data.context_summary, diversity: data.diversity_summary}, null, 2);
+        pre.textContent = JSON.stringify({history: data.history_summary, deduplication: data.deduplication_summary, processing: data.processing_summary, preference: data.preference_summary, retrieval: data.retrieval_summary, filtering: data.filtering_summary, context: data.context_summary, diversity: data.diversity_summary}, null, 2);
         diagnostics.append(pre); results.append(diagnostics);
     }
     button.addEventListener('click', async () => {
@@ -881,7 +944,7 @@
             const data = await response.json();
             if (!response.ok || !data.success) throw new Error(data.error || `Request failed (${response.status})`);
             render(data);
-            status.textContent = `Analyzed ${data.source_count ?? 0} interactions. Returned ${data.candidate_recommendations?.length ?? 0} recommendations.`;
+            status.textContent = `Analyzed ${data.processed_interaction_count ?? data.source_count ?? 0} unique interactions. Returned ${data.candidate_recommendations?.length ?? 0} recommendations.${data.history_summary?.status === "partial_success" ? " Some history sources were unavailable." : ""}`;
         } catch (error) {
             results.replaceChildren();
             status.className = 'mt-3 text-danger'; status.textContent = `Unable to generate feed: ${error.message}`;

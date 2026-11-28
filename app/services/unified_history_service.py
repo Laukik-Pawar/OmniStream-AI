@@ -3,15 +3,24 @@ import logging
 
 from app.services.reddit_service import RedditService
 from app.services.youtube_service import YouTubeService
+
 from app.services.historical_interaction_service import (
     HistoricalInteractionService
+)
+
+from app.services.interaction_deduplication import (
+    deduplicate_interactions
 )
 
 
 logger = logging.getLogger(__name__)
 
+
 DEFAULT_LIVE_LIMIT = 50
 DEFAULT_HISTORY_LIMIT = 100
+
+DEFAULT_PROCESSING_LIMIT = 250
+MAX_PROCESSING_LIMIT = 250
 
 
 class UnifiedHistoryService:
@@ -45,30 +54,154 @@ class UnifiedHistoryService:
 
         return prepared
 
+    @staticmethod
+    def _apply_processing_limit(
+        interactions,
+        processing_limit
+    ):
+
+        processing_limit = max(
+            1,
+            min(
+                int(processing_limit),
+                MAX_PROCESSING_LIMIT
+            )
+        )
+
+        # Deduplication already sorts interactions
+        # by timestamp, newest first.
+
+        selected = interactions[:processing_limit]
+
+        summary = {
+            "input_count": len(interactions),
+
+            "processing_limit": processing_limit,
+
+            "processed_count": len(selected),
+
+            "excluded_count": (
+                len(interactions) - len(selected)
+            ),
+
+            "limit_applied": (
+                len(interactions) > processing_limit
+            ),
+
+            "selection_method": "newest_first",
+
+            "reddit_count": sum(
+                item.get("source") == "reddit"
+                for item in selected
+            ),
+
+            "youtube_count": sum(
+                item.get("source") == "youtube"
+                for item in selected
+            ),
+
+            "live_only_count": sum(
+                set(item.get("history_origins", []))
+                == {"live"}
+                for item in selected
+            ),
+
+            "database_only_count": sum(
+                set(item.get("history_origins", []))
+                == {"database"}
+                for item in selected
+            ),
+
+            "live_database_overlap_count": sum(
+                "live" in item.get("history_origins", [])
+                and
+                "database" in item.get(
+                    "history_origins", []
+                )
+                for item in selected
+            )
+        }
+
+        return {
+            "interactions": selected,
+            "summary": summary
+        }
+
+    @staticmethod
+    def prepare_history(
+        interactions,
+        processing_limit=DEFAULT_PROCESSING_LIMIT
+    ):
+
+        # Step 1: Canonical deduplication
+
+        deduplication_result = (
+            deduplicate_interactions(interactions)
+        )
+
+        unique_interactions = (
+            deduplication_result["interactions"]
+        )
+
+        # Step 2: Apply processing limit
+
+        processing_result = (
+            UnifiedHistoryService._apply_processing_limit(
+                unique_interactions,
+                processing_limit
+            )
+        )
+
+        return {
+            "interactions": processing_result[
+                "interactions"
+            ],
+
+            "unique_interactions": unique_interactions,
+
+            "deduplication_summary": (
+                deduplication_result["summary"]
+            ),
+
+            "processing_summary": (
+                processing_result["summary"]
+            )
+        }
+
     def fetch_history(
         self,
         user_identifier,
         reddit_credentials,
         youtube_credentials=None,
         live_limit=DEFAULT_LIVE_LIMIT,
-        history_limit=DEFAULT_HISTORY_LIMIT
+        history_limit=DEFAULT_HISTORY_LIMIT,
+        processing_limit=DEFAULT_PROCESSING_LIMIT
     ):
 
-        # Use the existing Reddit-first identity.
-        # Authentication logic remains unchanged.
+        # --------------------------------------
+        # 1. Validate existing user identity
+        # --------------------------------------
 
         if not isinstance(user_identifier, str):
-            raise ValueError("Invalid user identifier.")
+
+            raise ValueError(
+                "Invalid user identifier."
+            )
 
         if not user_identifier.strip():
-            raise ValueError("User identifier is required.")
+
+            raise ValueError(
+                "User identifier is required."
+            )
 
         if user_identifier.strip().lower() == "youtube_user":
+
             raise ValueError(
                 "Shared YouTube identity is not supported."
             )
 
         if not reddit_credentials:
+
             raise ValueError(
                 "Reddit credentials are required."
             )
@@ -79,6 +212,7 @@ class UnifiedHistoryService:
         )
 
         if reddit_username != user_identifier:
+
             raise ValueError(
                 "Reddit identity does not match user identifier."
             )
@@ -91,6 +225,14 @@ class UnifiedHistoryService:
         history_limit = max(
             1,
             min(int(history_limit), 250)
+        )
+
+        processing_limit = max(
+            1,
+            min(
+                int(processing_limit),
+                MAX_PROCESSING_LIMIT
+            )
         )
 
         reddit_history = []
@@ -106,7 +248,7 @@ class UnifiedHistoryService:
         }
 
         # --------------------------------------
-        # 1. Fetch live Reddit interactions
+        # 2. Fetch live Reddit interactions
         # --------------------------------------
 
         try:
@@ -115,9 +257,11 @@ class UnifiedHistoryService:
                 reddit_credentials
             )
 
-            raw_reddit = reddit_service.fetch_history(
-                limit=live_limit
-            ) or []
+            raw_reddit = (
+                reddit_service.fetch_history(
+                    limit=live_limit
+                ) or []
+            )
 
             reddit_history = self._prepare_interactions(
                 interactions=raw_reddit,
@@ -139,10 +283,11 @@ class UnifiedHistoryService:
             )
 
             source_status["reddit_live"] = "error"
+
             errors.append("reddit_live_failed")
 
         # --------------------------------------
-        # 2. Fetch live YouTube interactions
+        # 3. Fetch live YouTube interactions
         # --------------------------------------
 
         if youtube_credentials:
@@ -178,10 +323,11 @@ class UnifiedHistoryService:
                 )
 
                 source_status["youtube_live"] = "error"
+
                 errors.append("youtube_live_failed")
 
         # --------------------------------------
-        # 3. Fetch historical Neon interactions
+        # 4. Fetch historical Neon interactions
         # --------------------------------------
 
         historical_summary = {}
@@ -199,12 +345,16 @@ class UnifiedHistoryService:
                 )
             )
 
-            database_history = historical_result.get(
-                "interactions", []
+            database_history = (
+                historical_result.get(
+                    "interactions", []
+                ) or []
             )
 
-            historical_summary = historical_result.get(
-                "summary", {}
+            historical_summary = (
+                historical_result.get(
+                    "summary", {}
+                )
             )
 
             source_status["database"] = (
@@ -214,6 +364,7 @@ class UnifiedHistoryService:
             )
 
             if source_status["database"] != "success":
+
                 errors.append(
                     "database_history_failed"
                 )
@@ -225,10 +376,13 @@ class UnifiedHistoryService:
             )
 
             source_status["database"] = "error"
-            errors.append("database_history_failed")
+
+            errors.append(
+                "database_history_failed"
+            )
 
         # --------------------------------------
-        # 4. Merge all available interactions
+        # 5. Merge all retrieved interactions
         # --------------------------------------
 
         combined_history = (
@@ -237,37 +391,66 @@ class UnifiedHistoryService:
             + database_history
         )
 
-        # Deduplication will be added in Step 24.8.
-
         historical_reddit_count = sum(
-            1
+            item.get("source") == "reddit"
             for item in database_history
-            if item.get("source") == "reddit"
         )
 
         historical_youtube_count = sum(
-            1
+            item.get("source") == "youtube"
             for item in database_history
-            if item.get("source") == "youtube"
         )
 
-        if not combined_history:
+        # --------------------------------------
+        # 6. Deduplicate and limit interactions
+        # --------------------------------------
+
+        prepared_history = self.prepare_history(
+            interactions=combined_history,
+            processing_limit=processing_limit
+        )
+
+        final_history = prepared_history[
+            "interactions"
+        ]
+
+        unique_history = prepared_history[
+            "unique_interactions"
+        ]
+
+        deduplication_summary = prepared_history[
+            "deduplication_summary"
+        ]
+
+        processing_summary = prepared_history[
+            "processing_summary"
+        ]
+
+        # --------------------------------------
+        # 7. Determine retrieval status
+        # --------------------------------------
+
+        if not final_history:
+
             status = "no_data"
 
         elif errors or (
             source_status["reddit_live"]
             == "empty_or_unavailable"
         ):
+
             status = "partial_success"
 
         else:
+
             status = "success"
 
         # --------------------------------------
-        # 5. Build retrieval summary
+        # 8. Build diagnostic summary
         # --------------------------------------
 
         summary = {
+
             "status": status,
 
             "live_reddit_count": len(
@@ -299,14 +482,32 @@ class UnifiedHistoryService:
                 combined_history
             ),
 
+            "unique_count": len(
+                unique_history
+            ),
+
+            "duplicates_removed": (
+                deduplication_summary[
+                    "duplicates_removed"
+                ]
+            ),
+
+            "processed_count": len(
+                final_history
+            ),
+
+            "excluded_by_processing_limit": (
+                processing_summary[
+                    "excluded_count"
+                ]
+            ),
+
             "reddit_count": (
-                len(reddit_history)
-                + historical_reddit_count
+                processing_summary["reddit_count"]
             ),
 
             "youtube_count": (
-                len(youtube_history)
-                + historical_youtube_count
+                processing_summary["youtube_count"]
             ),
 
             "live_limit_per_source": live_limit,
@@ -315,7 +516,9 @@ class UnifiedHistoryService:
                 history_limit
             ),
 
-            "deduplication_applied": False,
+            "processing_limit": processing_limit,
+
+            "deduplication_applied": True,
 
             "source_status": source_status,
 
@@ -323,10 +526,22 @@ class UnifiedHistoryService:
 
             "historical_summary": (
                 historical_summary
+            ),
+
+            "deduplication_summary": (
+                deduplication_summary
+            ),
+
+            "processing_summary": (
+                processing_summary
             )
         }
 
         return {
-            "interactions": combined_history,
+
+            "interactions": final_history,
+
+            "unique_interactions": unique_history,
+
             "summary": summary
         }
