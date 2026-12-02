@@ -797,6 +797,99 @@
     function score(value) {
         return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : 'N/A';
     }
+    function renderPersistence(data) {
+        const summary = data.persistent_interest_summary || {};
+        const enabled = data.persistent_interests_enabled === true;
+        const panel = element('section', 'card shadow-sm border-0 p-3 mb-4');
+        const heading = element('div', 'd-flex flex-wrap justify-content-between align-items-center gap-2 mb-3');
+        heading.append(element('h5', 'mb-0', 'Persistent Personalization'),
+            element('span', enabled ? 'badge bg-success' : 'badge bg-secondary', enabled ? 'Incremental' : 'Stateless'));
+        panel.append(heading);
+        if (!enabled) {
+            const message = summary.status === 'error' ? 'Persistent update failed. Using the stateless engine.' :
+                summary.status === 'empty_profiles' ? 'No persistent profiles available. Using the stateless engine.' :
+                'Persistence is disabled or unavailable for this account. Using the stateless engine.';
+            panel.append(element('p', 'small text-muted mb-0', message));
+            return panel;
+        }
+        if (summary.status === 'partial_success') panel.append(element('div', 'alert alert-warning small', 'Some interactions could not be assigned to persistent interests.'));
+        const changes = summary.change_summary || {};
+        const validCount = v => Number.isFinite(v) && v >= 0;
+        const count = v => validCount(v) ? v.toLocaleString() : 'N/A';
+        const metrics = element('div', 'row row-cols-2 row-cols-md-4 g-2 mb-4');
+        for (const [label, value] of [
+            ['Stored interactions', data.stored_interaction_count],
+            ['Persistent profiles', data.persistent_profile_count],
+            ['New interactions detected', changes.new_count],
+            ['Changed interactions', changes.changed_count],
+            ['Unchanged interactions', changes.unchanged_count],
+            ['New interests', summary.created_profiles],
+            ['Semantic assignment candidates', summary.semantic_interactions],
+            ['Skipped assignments', summary.skipped_interactions]
+        ]) {
+            const col = element('div', 'col');
+            const tile = element('div', 'border rounded h-100 p-3 text-center');
+            tile.append(element('div', 'h4 text-primary mb-1', count(value)), element('div', 'small text-muted', label));
+            col.append(tile); metrics.append(col);
+        }
+        panel.append(metrics);
+        function distribution(title, entries) {
+            panel.append(element('h6', 'mb-2', title));
+            const total = entries.every(([,v]) => validCount(v)) ? entries.reduce((a,[,v]) => a+v,0) : 0;
+            if (total > 0) {
+                const bar = element('div', 'progress mb-2');
+                bar.style.height = '12px'; bar.setAttribute('aria-hidden', 'true');
+                for (const [,value,color] of entries) {
+                    const segment = element('div', 'progress-bar ' + color);
+                    segment.style.width = `${100 * value / total}%`; bar.append(segment);
+                }
+                panel.append(bar);
+            }
+            const legend = element('div', 'd-flex flex-wrap gap-3 small mb-3');
+            for (const [label,value,color] of entries) {
+                const entry = element('span', 'd-inline-flex align-items-center gap-1');
+                const dot = element('span', color + ' rounded-circle d-inline-block');
+                dot.style.width = dot.style.height = '10px';
+                entry.append(dot, document.createTextNode(`${label}: ${count(value)}`)); legend.append(entry);
+            }
+            panel.append(legend);
+        }
+        distribution('Incoming interaction changes', [
+            ['Unchanged', changes.unchanged_count, 'bg-secondary'],
+            ['New', changes.new_count, 'bg-success'],
+            ['Changed', changes.changed_count, 'bg-primary'],
+            ['Unidentified', changes.unidentified_count, 'bg-warning']
+        ]);
+        const lifecycle = summary.lifecycle_counts || {};
+        distribution('Interest lifecycle', [
+            ['Active', lifecycle.active, 'bg-success'], ['Emerging', lifecycle.emerging, 'bg-primary'],
+            ['Declining', lifecycle.declining, 'bg-warning'], ['Inactive', lifecycle.inactive, 'bg-secondary']
+        ]);
+        panel.append(element('p', 'small text-muted', 'Lifecycle states use available timestamp proxies. Inactive interests may still contribute to recommendations.'));
+        const profiles = (Array.isArray(data.interest_profiles) ? data.interest_profiles : []).filter(p => p && typeof p === 'object').sort((a,b) => (b.preference_score || 0) - (a.preference_score || 0));
+        panel.append(element('h6', 'mb-3', 'Top evolving interests'));
+        const colors = {active:'bg-success', emerging:'bg-primary', declining:'bg-warning text-dark', inactive:'bg-secondary'};
+        for (const profile of profiles.slice(0,10)) {
+            const row = element('div', 'border-bottom pb-3 mb-3');
+            const top = element('div', 'd-flex flex-wrap align-items-center justify-content-between gap-2 mb-2');
+            const state = Object.prototype.hasOwnProperty.call(colors, profile.status) ? profile.status : 'unknown';
+            top.append(element('strong', 'text-break', profile.topic || 'Untitled interest'), element('span', 'badge text-capitalize ' + (colors[state] || 'bg-secondary'), state));
+            row.append(top);
+            const weight = profile.preference_score;
+            if (Number.isFinite(weight) && weight >= 0 && weight <= 1) {
+                const bar = element('div', 'progress mb-1'); bar.style.height = '8px';
+                const fill = element('div', 'progress-bar bg-primary'); fill.style.width = `${weight*100}%`; bar.append(fill); row.append(bar);
+            }
+            row.append(element('div', 'small text-muted', `Preference: ${Number.isFinite(weight) ? (weight*100).toFixed(2)+'%' : 'N/A'} · ${count(profile.count)} interactions`));
+            if (Array.isArray(profile.interests)) row.append(element('div', 'small text-break mt-1', profile.interests.join(' · ')));
+            panel.append(row);
+        }
+        if (!profiles.length) panel.append(element('p', 'small text-muted', 'No interest profiles returned.'));
+        if (profiles.length > 10) panel.append(element('p', 'small text-muted mb-1', `Showing top 10 of ${profiles.length} returned interests.`));
+        panel.append(element('p', 'small text-muted mb-0', 'Preference scores are relative weights, not accuracy. Stored history may exceed the current retrieval window.'));
+        return panel;
+    }
+
     function render(data) {
         const items = Array.isArray(data.candidate_recommendations) ? data.candidate_recommendations : [];
         const queries = Array.isArray(data.queries) ? data.queries : [];
@@ -808,7 +901,7 @@
             ['Combined interactions', data.combined_interaction_count],
             ['Duplicates removed', data.duplicates_removed],
             ['Unique interactions', data.unique_interaction_count],
-            ['Analyzed interactions', data.processed_interaction_count ?? data.source_count],
+            ['Current history analyzed', data.processed_interaction_count ?? data.source_count],
             ['Reddit analyzed', data.reddit_count],
             ['YouTube analyzed', data.youtube_count],
             ['Search interests', queries.length],
@@ -854,7 +947,7 @@
             }
             panel.append(legend);
         }
-        distribution('Analyzed interaction sources', [
+        distribution('Current history sources', [
             ['Reddit', data.reddit_count, 'bg-warning'],
             ['YouTube', data.youtube_count, 'bg-danger']
         ], count);
@@ -862,7 +955,7 @@
         if (pref.mode === 'frequency_fallback') {
             panel.append(element('h6', 'mb-2', 'Preference weighting'), element('p', 'small text-muted', 'Frequency-based fallback: no usable timestamps.'));
         } else {
-            distribution('Adaptive preference weighting', [
+            distribution(data.persistent_interests_enabled === true ? 'Stored profile preference weighting' : 'Adaptive preference weighting', [
                 ['Recent (0–7 days)', pref.recent_weight, 'bg-success'],
                 ['Long-term (>7–30 days)', pref.long_term_weight, 'bg-primary'],
                 ['Historical (>30 days)', pref.historical_weight, 'bg-secondary']
@@ -870,7 +963,7 @@
         }
         panel.append(element('p', 'small text-muted mb-1', `Temporal counts: ${count(pref.recent_count)} recent · ${count(pref.long_term_count)} long-term · ${count(pref.historical_count)} historical · ${count(pref.unknown_timestamp_count)} unknown`));
         panel.append(element('p', 'small text-muted mb-0', 'Time windows use available timestamp proxies; weights are preference allocations, not accuracy scores.'));
-        results.append(panel, element('h5', 'mb-3', 'Your search interests'));
+        results.append(panel, renderPersistence(data), element('h5', 'mb-3', 'Your search interests'));
         const tags = element('div', 'd-flex flex-wrap gap-2 mb-4');
         for (const query of queries) tags.append(element('span', 'badge rounded-pill bg-light text-dark border p-2 text-wrap', query.query || 'Unknown interest'));
         if (!queries.length) tags.append(element('p', 'text-muted', 'No search interests generated.'));
@@ -929,7 +1022,7 @@
         diagnostics.append(element('summary', 'fw-semibold', 'Pipeline diagnostics'));
         const pre = element('pre', 'small bg-light p-3 mt-3 mb-0');
         pre.style.whiteSpace = 'pre-wrap'; pre.style.overflowWrap = 'anywhere';
-        pre.textContent = JSON.stringify({history: data.history_summary, deduplication: data.deduplication_summary, processing: data.processing_summary, preference: data.preference_summary, retrieval: data.retrieval_summary, filtering: data.filtering_summary, context: data.context_summary, diversity: data.diversity_summary}, null, 2);
+        pre.textContent = JSON.stringify({history: data.history_summary, deduplication: data.deduplication_summary, processing: data.processing_summary, preference: data.preference_summary, persistence: data.persistent_interest_summary, retrieval: data.retrieval_summary, filtering: data.filtering_summary, context: data.context_summary, diversity: data.diversity_summary}, null, 2);
         diagnostics.append(pre); results.append(diagnostics);
     }
     button.addEventListener('click', async () => {

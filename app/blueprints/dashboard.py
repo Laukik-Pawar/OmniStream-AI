@@ -1,5 +1,5 @@
-
 import os
+
 import logging
 import psycopg2
 
@@ -261,34 +261,125 @@ def experimental_queries():
                 'history_summary': history_summary
             }), 422
 
+
         # --------------------------------------
-        # 3. Semantic topic grouping
+        # 3. Persistent interest evolution
         # --------------------------------------
 
-        topic_groups = group_interactions(
-            history
+        persistence_enabled = (
+            os.getenv(
+                "ENABLE_PERSISTENT_INTERESTS", "false"
+            ).lower() == "true"
         )
 
-        # --------------------------------------
-        # 4. Interest extraction
-        # --------------------------------------
-
-        interest_profiles = extract_interests(
-            topic_groups
+        allowed_user = os.getenv(
+            "PERSISTENT_INTEREST_TEST_USER", ""
         )
 
+        persistent_summary = {
+            "status": "disabled",
+            "mode": "stateless"
+        }
+
+        persistent_success = False
+
+        if (
+            persistence_enabled
+            and allowed_user
+            and user_identifier == allowed_user
+        ):
+
+            try:
+
+                from app.services.interest_evolution_service import InterestEvolutionService
+
+                evolution_service = InterestEvolutionService()
+
+                evolution_result = (
+                    evolution_service.update_interests(
+                        user_identifier=user_identifier,
+                        incoming_interactions=history
+                    )
+                )
+
+                topic_groups = evolution_result[
+                    "topic_groups"
+                ]
+
+                interest_profiles = evolution_result[
+                    "interest_profiles"
+                ]
+
+                preference_results = {
+                    "profiles": interest_profiles,
+
+                    "summary": evolution_result[
+                        "preference_summary"
+                    ]
+                }
+
+                persistent_summary = evolution_result[
+                    "summary"
+                ]
+
+                # Include previously processed interactions
+                # in consumed-content filtering.
+
+                consumed_history = (
+                    consumed_history
+                    + evolution_result["stored_interactions"]
+                )
+
+                persistent_success = bool(
+                    topic_groups and interest_profiles
+                )
+
+                if not persistent_success:
+
+                    persistent_summary["status"] = (
+                        "empty_profiles"
+                    )
+
+            except Exception:
+
+                logging.exception(
+                    "Persistent interest update failed."
+                )
+
+                persistent_summary = {
+                    "status": "error",
+                    "mode": "stateless_fallback"
+                }
+
         # --------------------------------------
-        # 5. Adaptive preference weighting
+        # 4. Stateless fallback
         # --------------------------------------
 
-        preference_results = weight_preferences(
-            topic_groups,
-            interest_profiles
-        )
+        if not persistent_success:
 
-        interest_profiles = preference_results[
-            "profiles"
-        ]
+            topic_groups = group_interactions(
+                history
+            )
+
+            interest_profiles = extract_interests(
+                topic_groups
+            )
+
+            preference_results = weight_preferences(
+                topic_groups,
+                interest_profiles
+            )
+
+            interest_profiles = preference_results[
+                "profiles"
+            ]
+
+            persistent_summary["mode"] = (
+                "stateless_fallback"
+                if persistence_enabled
+                else "stateless"
+            )
+
 
         # --------------------------------------
         # 6. Search query generation
@@ -406,6 +497,14 @@ def experimental_queries():
         return jsonify({
 
             'success': True,
+
+            'persistent_interests_enabled': persistent_success,
+            'persistent_interest_summary': persistent_summary,
+            'personalization_mode': (
+                'persistent_incremental' if persistent_success else 'stateless'
+            ),
+            'persistent_profile_count': persistent_summary.get('total_profile_count', 0),
+            'stored_interaction_count': persistent_summary.get('stored_interaction_count', 0),
 
             # Existing frontend-compatible fields
 
