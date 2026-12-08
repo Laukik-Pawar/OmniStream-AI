@@ -14,6 +14,10 @@ from psycopg2.extras import RealDictCursor, Json
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_STALE_TIMEOUT_MINUTES = 120
+DEFAULT_RETENTION_DAYS = 30
+DEFAULT_PROTECTED_RUNS = 5
+
 
 class RecommendationStorageService:
 
@@ -644,4 +648,277 @@ class RecommendationStorageService:
             "status": "success",
             "run_count": len(history),
             "runs": history
+        }
+
+    # ==========================================
+    # Recover stale recommendation runs
+    # ==========================================
+
+    def recover_stale_runs(
+        self,
+        user_identifier,
+        timeout_minutes=DEFAULT_STALE_TIMEOUT_MINUTES
+    ):
+
+        self.validate_user(user_identifier)
+
+        timeout_minutes = max(
+            120,
+            int(timeout_minutes)
+        )
+
+        with self.transaction() as cursor:
+
+            cursor.execute(
+                """
+                SELECT recover_stale_recommendation_runs(
+                    %s,
+                    %s
+                ) AS recovered_count
+                """,
+                (
+                    user_identifier,
+                    timeout_minutes
+                )
+            )
+
+            row = cursor.fetchone()
+
+            recovered_count = int(
+                row["recovered_count"]
+            )
+
+        logger.info(
+            "Stale recommendation runs recovered: %s",
+            recovered_count
+        )
+
+        return {
+            "status": "success",
+            "recovered_count": recovered_count,
+            "timeout_minutes": timeout_minutes
+        }
+
+    # ==========================================
+    # Remove expired recommendation runs
+    # ==========================================
+
+    def cleanup_old_runs(
+        self,
+        user_identifier,
+        retention_days=DEFAULT_RETENTION_DAYS,
+        keep_successful_runs=DEFAULT_PROTECTED_RUNS
+    ):
+
+        self.validate_user(user_identifier)
+
+        retention_days = max(
+            7,
+            int(retention_days)
+        )
+
+        keep_successful_runs = max(
+            1,
+            int(keep_successful_runs)
+        )
+
+        with self.transaction() as cursor:
+
+            cursor.execute(
+                """
+                SELECT cleanup_old_recommendation_runs(
+                    %s,
+                    %s,
+                    %s
+                ) AS deleted_count
+                """,
+                (
+                    user_identifier,
+                    retention_days,
+                    keep_successful_runs
+                )
+            )
+
+            row = cursor.fetchone()
+
+            deleted_count = int(
+                row["deleted_count"]
+            )
+
+        logger.info(
+            "Expired recommendation runs deleted: %s",
+            deleted_count
+        )
+
+        return {
+            "status": "success",
+            "deleted_count": deleted_count,
+            "retention_days": retention_days,
+            "protected_successful_runs": (
+                keep_successful_runs
+            )
+        }
+
+    # ==========================================
+    # Execute recommendation maintenance
+    # ==========================================
+
+    def run_maintenance(
+        self,
+        user_identifier,
+        recover_stale=False
+    ):
+
+        self.validate_user(user_identifier)
+
+        maintenance_enabled = (
+            os.getenv(
+                "ENABLE_RECOMMENDATION_MAINTENANCE",
+                "false"
+            ).lower() == "true"
+        )
+
+        storage_enabled = (
+            os.getenv(
+                "ENABLE_RECOMMENDATION_STORAGE",
+                "false"
+            ).lower() == "true"
+        )
+
+        allowed_user = os.getenv(
+            "PERSISTENT_INTEREST_TEST_USER",
+            ""
+        ).strip()
+
+        account_verified = (
+            os.getenv(
+                "SCHEDULED_ACCOUNT_VERIFIED",
+                "false"
+            ).lower() == "true"
+        )
+
+        history_verified = (
+            os.getenv(
+                "SCHEDULED_HISTORY_VERIFIED",
+                "false"
+            ).lower() == "true"
+        )
+
+        if (
+            not maintenance_enabled
+            or not storage_enabled
+            or not account_verified
+            or not history_verified
+            or not allowed_user
+            or user_identifier != allowed_user
+        ):
+
+            return {
+                "status": "disabled",
+                "recovered_count": 0,
+                "deleted_count": 0
+            }
+
+        timeout_minutes = int(
+            os.getenv(
+                "RECOMMENDATION_STALE_TIMEOUT_MINUTES",
+                str(DEFAULT_STALE_TIMEOUT_MINUTES)
+            )
+        )
+
+        retention_days = int(
+            os.getenv(
+                "RECOMMENDATION_RETENTION_DAYS",
+                str(DEFAULT_RETENTION_DAYS)
+            )
+        )
+
+        protected_runs = int(
+            os.getenv(
+                "RECOMMENDATION_PROTECTED_RUNS",
+                str(DEFAULT_PROTECTED_RUNS)
+            )
+        )
+
+        recovery_result = {
+            "status": "not_requested",
+            "recovered_count": 0
+        }
+
+        cleanup_result = {
+            "status": "not_requested",
+            "deleted_count": 0
+        }
+
+        errors = []
+
+        # Recovery must only be requested after
+        # confirming the abandoned worker has stopped.
+
+        if recover_stale:
+
+            try:
+
+                recovery_result = self.recover_stale_runs(
+                    user_identifier=user_identifier,
+                    timeout_minutes=timeout_minutes
+                )
+
+            except Exception:
+
+                logger.error(
+                    "Recommendation recovery failed"
+                )
+
+                recovery_result["status"] = "error"
+
+                errors.append("recovery_failed")
+
+        # Retention cleanup is independent of recovery.
+
+        try:
+
+            cleanup_result = self.cleanup_old_runs(
+                user_identifier=user_identifier,
+                retention_days=retention_days,
+                keep_successful_runs=protected_runs
+            )
+
+        except Exception:
+
+            logger.error(
+                "Recommendation retention cleanup failed"
+            )
+
+            cleanup_result["status"] = "error"
+
+            errors.append("cleanup_failed")
+
+        if not errors:
+
+            status = "success"
+
+        elif cleanup_result["status"] == "success":
+
+            status = "partial_success"
+
+        elif recovery_result["status"] == "success":
+
+            status = "partial_success"
+
+        else:
+
+            status = "failed"
+
+        return {
+            "status": status,
+            "recovered_count": recovery_result.get(
+                "recovered_count", 0
+            ),
+            "deleted_count": cleanup_result.get(
+                "deleted_count", 0
+            ),
+            "recovery_summary": recovery_result,
+            "cleanup_summary": cleanup_result,
+            "errors": errors
         }

@@ -1075,10 +1075,17 @@
         render({saved_feed: true, candidate_recommendations: data.recommendations});
         setStatus('Loaded saved recommendations. No new ML generation was requested.');
     }
-    loadButton.addEventListener('click', () => busy(async () => {
+    async function loadSavedFeed(automatic = false) {
         setStatus('Loading saved feed…');
-        showSaved(requireSuccess(await api('/feed?limit=20')));
-    }));
+        const reply = await api('/feed?limit=20');
+        if (automatic && reply.response.status === 403 &&
+            reply.data.error === 'Recommendation storage is disabled.') {
+            setStatus('Saved feed storage is disabled. You can generate a stateless preview.');
+            return;
+        }
+        showSaved(requireSuccess(reply));
+    }
+    loadButton.addEventListener('click', () => busy(() => loadSavedFeed()));
     historyButton.addEventListener('click', () => busy(async () => {
         setStatus('Loading generation history…');
         const data = requireSuccess(await api('/runs?limit=10'));
@@ -1106,6 +1113,8 @@
         render(data);
         setStatus(`${data.recommendations_published ? 'Saved feed generated' : 'Stateless preview generated'} · ${data.candidate_recommendations?.length ?? 0} recommendations.`);
     }));
+    // Read-only initial load; never trigger generation automatically.
+    void busy(() => loadSavedFeed(true));
 })();
 </script>
 
