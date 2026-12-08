@@ -1,6 +1,11 @@
 
 import os
 import logging
+import time
+
+from app.services.recommendation_evaluation import (
+    evaluate_recommendations
+)
 
 from app.services.unified_history_service import UnifiedHistoryService
 from app.services.topic_grouping import group_interactions
@@ -97,6 +102,7 @@ class PersonalizedRecommendationService:
         top_k=20
     ):
 
+        pipeline_started_at = time.perf_counter()
         self.validate_identity(
             user_identifier,
             reddit_credentials
@@ -398,12 +404,90 @@ class PersonalizedRecommendationService:
             final_candidates.append(item)
 
         # --------------------------------------
+        # Recommendation quality evaluation
+        # --------------------------------------
+
+        pipeline_latency = round(
+            time.perf_counter() - pipeline_started_at,
+            4
+        )
+
+        evaluation_started_at = time.perf_counter()
+
+        evaluation_summary = {
+            "status": "not_requested"
+        }
+
+        if retrieve:
+
+            try:
+
+                # Use a consistent identity namespace
+                # for consumed-content comparison.
+
+                consumed_identities = set()
+
+                for interaction in consumed_history:
+
+                    identity = get_interaction_identity({
+                        "source": "recommendation",
+                        "url": interaction.get("url", ""),
+                        "title": interaction.get("title", ""),
+                        "content": interaction.get("content", "")
+                    })
+
+                    if identity:
+                        consumed_identities.add(identity)
+
+                # Evaluate final ranked recommendations.
+
+                evaluation_summary = evaluate_recommendations(
+
+                    recommendations=final_candidates,
+
+                    interest_profiles=interest_profiles,
+
+                    embeddings=None,
+
+                    consumed_identities=consumed_identities
+                )
+
+            except Exception:
+
+                logger.exception(
+                    "Recommendation quality evaluation failed"
+                )
+
+                evaluation_summary = {
+                    "status": "error",
+                    "error": (
+                        "Unable to evaluate recommendation quality."
+                    )
+                }
+
+        evaluation_summary["latency"] = {
+
+            "pipeline_seconds": pipeline_latency,
+
+            "evaluation_seconds": round(
+                time.perf_counter() - evaluation_started_at,
+                4
+            ),
+
+            "total_seconds": round(
+                time.perf_counter() - pipeline_started_at,
+                4
+            )
+        }
+
+        # --------------------------------------
         # Return dashboard-compatible response
         # --------------------------------------
 
         return {
 
             "success": True,
+            "evaluation_summary": evaluation_summary,
 
             "persistent_interests_enabled": (
                 persistent_success
@@ -774,7 +858,12 @@ class PersonalizedRecommendationService:
 
                 "diversity_status": result[
                     "diversity_summary"
-                ].get("status")
+                ].get("status"),
+
+                "evaluation_summary": result.get(
+                    "evaluation_summary",
+                    {}
+                ),
             }
 
             # ----------------------------------

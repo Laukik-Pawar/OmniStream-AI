@@ -893,7 +893,49 @@
         return panel;
     }
 
+    function renderQuality(data) {
+        const q = data.evaluation_summary;
+        const panel = element('section', 'card shadow-sm p-3 mb-4');
+        panel.append(element('h5', 'mb-3', 'Recommendation Quality Analytics'));
+        if (!q || q.status !== 'success') {
+            panel.append(element('p', 'text-muted mb-0', q?.status === 'error' ? 'Quality evaluation failed.' : 'Quality metrics are not available for this feed.'));
+            return panel;
+        }
+        const grid = element('div', 'row row-cols-2 row-cols-md-3 g-3');
+        const fmt = (v, scale, suffix, digits) => typeof v === 'number' && Number.isFinite(v) ? (v * scale).toFixed(digits) + suffix : 'N/A';
+        for (const [label, value, target] of [
+            ['Mean semantic relevance', fmt(q.relevance?.mean_semantic_relevance, 1, '', 3), 'Development target ≥ 0.65'],
+            ['Weighted interest coverage', fmt(q.interest_coverage?.weighted_interest_coverage, 100, '%', 1), 'Development target ≥ 70%'],
+            ['Exact duplicate rate', fmt(q.duplicates?.duplicate_rate, 100, '%', 1), 'Target: 0%'],
+            ['Exact consumed-content rate', fmt(q.consumed_content?.consumed_content_rate, 100, '%', 1), 'Target: 0%'],
+            ['Unique domains', fmt(q.domain_diversity?.unique_domains, 1, '', 0), 'Development target ≥ 5'],
+            ['Pipeline execution time', fmt(q.latency?.pipeline_seconds, 1, ' s', 2), 'Excludes evaluation and storage'],
+            ['Semantic diversity', fmt(q.semantic_diversity?.intra_list_diversity, 1, '', 3), 'Requires embeddings'],
+            ['Evaluation time', fmt(q.latency?.evaluation_seconds, 1, ' s', 3), 'Evaluation overhead']
+        ]) {
+            const col = element('div', 'col');
+            const tile = element('div', 'border rounded p-3 h-100');
+            tile.append(element('div', 'small text-muted', label), element('div', 'fs-4 fw-semibold', value), element('div', 'small text-muted', target));
+            col.append(tile); grid.append(col);
+        }
+        panel.append(grid);
+        const domains = Object.entries(q.domain_diversity?.domain_distribution || {}).filter(([,n]) => Number.isFinite(n) && n > 0).sort((a,b) => b[1]-a[1]);
+        if (domains.length) {
+            panel.append(element('h6', 'mt-4', 'Content provider distribution'));
+            const max = Math.max(...domains.map(([,n]) => n));
+            for (const [domain,n] of domains) {
+                panel.append(element('div', 'small mt-2', `${domain} · ${n}`));
+                const track = element('div', 'progress');
+                const bar = element('div', 'progress-bar bg-secondary');
+                bar.style.width = `${100*n/max}%`; track.append(bar); panel.append(track);
+            }
+        }
+        panel.append(element('p', 'small text-muted mt-3 mb-0', 'Relevance and topic coverage are model-based proxies, not measured user satisfaction. Exact matching may miss alternative URLs.'));
+        return panel;
+    }
+
     function render(data) {
+        results.append(renderQuality(data));
         const items = Array.isArray(data.candidate_recommendations) ? data.candidate_recommendations : [];
         const queries = Array.isArray(data.queries) ? data.queries : [];
         if (!data.saved_feed) {
@@ -1072,7 +1114,7 @@
             element('p', 'small mb-0', `${run.interaction_count ?? 'N/A'} analyzed interactions · ${run.profile_count ?? 'N/A'} profiles · ${run.query_count ?? 'N/A'} queries · ${data.total_count ?? 'N/A'} recommendations`));
         if (run.status === 'partial_success') panel.append(element('p', 'small text-warning mb-0', 'This run completed with partial results.'));
         results.append(panel);
-        render({saved_feed: true, candidate_recommendations: data.recommendations});
+        render({saved_feed: true, candidate_recommendations: data.recommendations, evaluation_summary: run.diagnostics?.evaluation_summary});
         setStatus('Loaded saved recommendations. No new ML generation was requested.');
     }
     async function loadSavedFeed(automatic = false) {
