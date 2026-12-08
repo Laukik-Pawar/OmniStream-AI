@@ -44,8 +44,9 @@ class PersonalizedRecommendationService:
         )
 
         if (
-            not reddit_username
-            or not user_identifier
+            not isinstance(user_identifier, str)
+            or not user_identifier.strip()
+            or not reddit_username
             or user_identifier != reddit_username
             or user_identifier.lower() == "youtube_user"
         ):
@@ -68,7 +69,7 @@ class PersonalizedRecommendationService:
         allowed_user = os.getenv(
             "PERSISTENT_INTEREST_TEST_USER",
             ""
-        )
+        ).strip()
 
         return bool(
             enabled
@@ -101,11 +102,17 @@ class PersonalizedRecommendationService:
             reddit_credentials
         )
 
-        max_queries = max(1, min(int(max_queries), 5))
+        max_queries = max(
+            1, min(int(max_queries), 5)
+        )
+
         results_per_query = max(
             1, min(int(results_per_query), 10)
         )
-        top_k = max(1, min(int(top_k), 20))
+
+        top_k = max(
+            1, min(int(top_k), 20)
+        )
 
         # --------------------------------------
         # Fetch unified history
@@ -246,7 +253,7 @@ class PersonalizedRecommendationService:
         )
 
         # --------------------------------------
-        # Generate personalized queries
+        # Generate personalized search queries
         # --------------------------------------
 
         queries = generate_queries(
@@ -361,6 +368,7 @@ class PersonalizedRecommendationService:
         # --------------------------------------
 
         final_candidates = []
+        seen_identities = set()
 
         for candidate in candidates:
 
@@ -375,6 +383,11 @@ class PersonalizedRecommendationService:
 
             if not identity:
                 continue
+
+            if identity in seen_identities:
+                continue
+
+            seen_identities.add(identity)
 
             item["canonical_identity"] = identity
 
@@ -533,7 +546,9 @@ class PersonalizedRecommendationService:
             reddit_credentials
         )
 
-        # Explicit single-account development restriction.
+        # --------------------------------------
+        # Validate storage configuration
+        # --------------------------------------
 
         storage_enabled = (
             os.getenv(
@@ -545,7 +560,7 @@ class PersonalizedRecommendationService:
         allowed_user = os.getenv(
             "PERSISTENT_INTEREST_TEST_USER",
             ""
-        )
+        ).strip()
 
         if (
             not storage_enabled
@@ -559,19 +574,71 @@ class PersonalizedRecommendationService:
                 "error": "Recommendation storage is disabled."
             }
 
-        # Scheduled execution remains disabled until
-        # credential ownership and isolation are verified.
+        # --------------------------------------
+        # Validate trigger type
+        # --------------------------------------
+
+        if trigger_type not in (
+            "manual",
+            "scheduled"
+        ):
+
+            raise ValueError("Invalid trigger type")
+
+        # --------------------------------------
+        # Scheduled execution authorization
+        # --------------------------------------
 
         if trigger_type == "scheduled":
 
-            return {
-                "success": False,
-                "status": "scheduled_disabled",
-                "error": "Scheduled execution is not enabled."
-            }
+            from app.services.scheduled_credential_service import (
+                ScheduledCredentialService
+            )
 
-        if trigger_type != "manual":
-            raise ValueError("Invalid trigger type")
+            ScheduledCredentialService.validate_configuration(
+                user_identifier
+            )
+
+            history_verified = (
+                os.getenv(
+                    "SCHEDULED_HISTORY_VERIFIED",
+                    "false"
+                ).lower() == "true"
+            )
+
+            if not history_verified:
+
+                return {
+                    "success": False,
+                    "status": "history_not_verified",
+                    "error": (
+                        "Historical account ownership "
+                        "is not verified."
+                    )
+                }
+
+            # Reload and verify credentials rather than
+            # trusting credentials supplied by the caller.
+
+            verified_credentials = (
+                ScheduledCredentialService().load_credentials(
+                    user_identifier
+                )
+            )
+
+            reddit_credentials = verified_credentials[
+                "reddit_credentials"
+            ]
+
+            # Live YouTube access remains disabled
+            # for scheduled execution until account
+            # linking and ownership are corrected.
+
+            youtube_credentials = None
+
+        # --------------------------------------
+        # Initialize recommendation storage
+        # --------------------------------------
 
         storage = RecommendationStorageService()
 
@@ -585,12 +652,20 @@ class PersonalizedRecommendationService:
             return {
                 "success": False,
                 "status": "already_running",
-                "error": "Recommendation generation is already running."
+                "error": (
+                    "Recommendation generation "
+                    "is already running."
+                )
             }
 
         run_id = run["run_id"]
 
         try:
+
+            # ----------------------------------
+            # Execute complete recommendation
+            # pipeline
+            # ----------------------------------
 
             result = self.generate(
                 user_identifier=user_identifier,
@@ -604,12 +679,18 @@ class PersonalizedRecommendationService:
                 allow_persistence=True
             )
 
+            # ----------------------------------
+            # Handle unsuccessful generation
+            # ----------------------------------
+
             if not result["success"]:
 
                 storage.fail_run(
                     user_identifier=user_identifier,
                     run_id=run_id,
-                    error_message="No usable interaction history."
+                    error_message=(
+                        "No usable interaction history."
+                    )
                 )
 
                 result["run_id"] = run_id
@@ -663,9 +744,13 @@ class PersonalizedRecommendationService:
 
                 "persistence_status": persistence_status,
 
-                "reddit_count": result["reddit_count"],
+                "reddit_count": result[
+                    "reddit_count"
+                ],
 
-                "youtube_count": result["youtube_count"],
+                "youtube_count": result[
+                    "youtube_count"
+                ],
 
                 "duplicates_removed": result[
                     "duplicates_removed"
@@ -692,23 +777,42 @@ class PersonalizedRecommendationService:
                 ].get("status")
             }
 
+            # ----------------------------------
+            # Atomically publish recommendations
+            # ----------------------------------
+
             publication = storage.complete_run(
+
                 user_identifier=user_identifier,
+
                 run_id=run_id,
+
                 recommendations=recommendations,
+
                 personalization_mode=result[
                     "personalization_mode"
                 ],
+
                 interaction_count=result[
                     "processed_interaction_count"
                 ],
+
                 profile_count=len(
                     result["interest_profiles"]
                 ),
-                query_count=len(result["queries"]),
+
+                query_count=len(
+                    result["queries"]
+                ),
+
                 diagnostics=diagnostics,
+
                 status=status
             )
+
+            # ----------------------------------
+            # Attach storage results
+            # ----------------------------------
 
             result["run_id"] = run_id
 
@@ -726,11 +830,18 @@ class PersonalizedRecommendationService:
                 "Personalized recommendation generation failed"
             )
 
+            # ----------------------------------
+            # Record failed generation
+            # ----------------------------------
+
             try:
 
                 storage.fail_run(
+
                     user_identifier=user_identifier,
+
                     run_id=run_id,
+
                     error_message=(
                         "Recommendation pipeline execution failed."
                     )
@@ -743,8 +854,15 @@ class PersonalizedRecommendationService:
                 )
 
             return {
+
                 "success": False,
+
                 "status": "failed",
+
                 "run_id": run_id,
-                "error": "Unable to generate personalized recommendations."
+
+                "error": (
+                    "Unable to generate "
+                    "personalized recommendations."
+                )
             }

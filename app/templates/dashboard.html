@@ -385,8 +385,11 @@
         <h4 class="text-primary">Your Personalized Feed</h4>
         <p class="text-muted">Discover content based on your live Reddit and YouTube interests and stored interaction history.</p>
         <button type="button" id="generate-experimental-queries" class="btn btn-primary">Generate Personalized Feed</button>
+        <button type="button" id="load-saved-feed" class="btn btn-outline-primary">Load Saved Feed</button>
+        <button type="button" id="load-feed-history" class="btn btn-outline-secondary">Generation History</button>
         <div id="experimental-query-status" class="mt-3 text-muted" role="status" aria-live="polite">Ready to generate your feed.</div>
     </div>
+    <div id="experimental-run-history"></div>
     <div id="experimental-query-results"></div>
 </div>
 
@@ -893,6 +896,7 @@
     function render(data) {
         const items = Array.isArray(data.candidate_recommendations) ? data.candidate_recommendations : [];
         const queries = Array.isArray(data.queries) ? data.queries : [];
+        if (!data.saved_feed) {
         const metrics = element('div', 'row row-cols-2 row-cols-md-4 g-3 mb-4');
         const count = value => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : 'N/A';
         for (const [label, value] of [
@@ -967,7 +971,9 @@
         const tags = element('div', 'd-flex flex-wrap gap-2 mb-4');
         for (const query of queries) tags.append(element('span', 'badge rounded-pill bg-light text-dark border p-2 text-wrap', query.query || 'Unknown interest'));
         if (!queries.length) tags.append(element('p', 'text-muted', 'No search interests generated.'));
-        results.append(tags, element('h5', 'mb-3', 'Recommended for you'));
+        results.append(tags);
+        }
+        results.append(element('h5', 'mb-3', 'Recommended for you'));
         const grid = element('div', 'row row-cols-1 row-cols-md-2 row-cols-xl-3 g-4 mb-4');
         for (const item of items) {
             const col = element('div', 'col');
@@ -1018,6 +1024,7 @@
         }
         if (items.length) results.append(grid);
         else results.append(element('div', 'alert alert-info', 'No eligible recommendations were found. Check the diagnostics below or try again later.'));
+        if (data.saved_feed) return;
         const diagnostics = element('details', 'card shadow-sm p-3 mb-4');
         diagnostics.append(element('summary', 'fw-semibold', 'Pipeline diagnostics'));
         const pre = element('pre', 'small bg-light p-3 mt-3 mb-0');
@@ -1025,26 +1032,80 @@
         pre.textContent = JSON.stringify({history: data.history_summary, deduplication: data.deduplication_summary, processing: data.processing_summary, preference: data.preference_summary, persistence: data.persistent_interest_summary, retrieval: data.retrieval_summary, filtering: data.filtering_summary, context: data.context_summary, diversity: data.diversity_summary}, null, 2);
         diagnostics.append(pre); results.append(diagnostics);
     }
-    button.addEventListener('click', async () => {
-        button.disabled = true;
-        button.replaceChildren(element('span', 'spinner-border spinner-border-sm me-2'), document.createTextNode('Generating feed…'));
-        status.className = 'mt-3 text-muted';
-        status.textContent = 'Analyzing interests, retrieving content and ranking recommendations. This may take a minute.';
+    const loadButton = document.getElementById('load-saved-feed');
+    const historyButton = document.getElementById('load-feed-history');
+    const historyPanel = document.getElementById('experimental-run-history');
+    const base = '/api/dashboard/experimental';
+    const previewPath = '/queries?retrieve=1&rerank=1&filter=1&context=1&diversify=1';
+    function setStatus(message, error = false) {
+        status.className = 'mt-3 ' + (error ? 'text-danger' : 'text-muted');
+        status.textContent = message;
+    }
+    function dateLabel(value) {
+        const date = new Date(value || '');
+        return Number.isNaN(date.getTime()) ? 'Unknown' : date.toLocaleString();
+    }
+    async function api(path, options = {}) {
+        const response = await fetch(base + path, {credentials: 'same-origin', cache: 'no-store', ...options});
+        if (!(response.headers.get('content-type') || '').includes('application/json')) throw new Error('Unexpected server response. Check your login and server logs.');
+        const data = await response.json();
+        return {response, data};
+    }
+    function requireSuccess({response, data}) {
+        if (!response.ok || !data.success) throw new Error(data.error || `Request failed (${response.status})`);
+        return data;
+    }
+    async function busy(action) {
+        for (const control of [button, loadButton, historyButton]) control.disabled = true;
+        try { await action(); }
+        catch (error) { setStatus(error.message, true); }
+        finally { for (const control of [button, loadButton, historyButton]) control.disabled = false; }
+    }
+    function showSaved(data) {
+        if (data.status === 'no_feed') { setStatus('No saved feed yet. Generate a personalized feed first.'); return; }
+        const run = data.run || {};
         results.replaceChildren();
-        try {
-            const response = await fetch('/api/dashboard/experimental/queries?retrieve=1&rerank=1&filter=1&context=1&diversify=1', {credentials: 'same-origin', cache: 'no-store'});
-            if (!(response.headers.get('content-type') || '').includes('application/json')) throw new Error('Unexpected server response. Check your login and server logs.');
-            const data = await response.json();
-            if (!response.ok || !data.success) throw new Error(data.error || `Request failed (${response.status})`);
-            render(data);
-            status.textContent = `Analyzed ${data.processed_interaction_count ?? data.source_count ?? 0} unique interactions. Returned ${data.candidate_recommendations?.length ?? 0} recommendations.${data.history_summary?.status === "partial_success" ? " Some history sources were unavailable." : ""}`;
-        } catch (error) {
-            results.replaceChildren();
-            status.className = 'mt-3 text-danger'; status.textContent = `Unable to generate feed: ${error.message}`;
-        } finally {
-            button.disabled = false; button.textContent = 'Generate Personalized Feed';
+        const panel = element('section', 'card shadow-sm p-3 mb-4');
+        panel.append(element('h6', '', 'Saved personalized feed'),
+            element('p', 'mb-1', `Last updated: ${dateLabel(run.completed_at)}`),
+            element('p', 'small text-muted mb-1', `Run #${run.id ?? '–'} · ${run.trigger_type || 'Unknown trigger'} · ${run.status || 'Unknown status'}`),
+            element('p', 'small mb-0', `${run.interaction_count ?? 'N/A'} analyzed interactions · ${run.profile_count ?? 'N/A'} profiles · ${run.query_count ?? 'N/A'} queries · ${data.total_count ?? 'N/A'} recommendations`));
+        if (run.status === 'partial_success') panel.append(element('p', 'small text-warning mb-0', 'This run completed with partial results.'));
+        results.append(panel);
+        render({saved_feed: true, candidate_recommendations: data.recommendations});
+        setStatus('Loaded saved recommendations. No new ML generation was requested.');
+    }
+    loadButton.addEventListener('click', () => busy(async () => {
+        setStatus('Loading saved feed…');
+        showSaved(requireSuccess(await api('/feed?limit=20')));
+    }));
+    historyButton.addEventListener('click', () => busy(async () => {
+        setStatus('Loading generation history…');
+        const data = requireSuccess(await api('/runs?limit=10'));
+        const panel = element('section', 'card shadow-sm p-3 mb-4');
+        panel.append(element('h6', '', 'Recent generation runs'));
+        for (const run of data.runs || []) panel.append(element('div', 'border-bottom py-2 small', `#${run.id} · ${dateLabel(run.started_at)} · ${run.trigger_type} · ${run.status} · ${run.recommendation_count} recommendations`));
+        if (!data.runs?.length) panel.append(element('p', 'text-muted mb-0', 'No generation runs yet.'));
+        historyPanel.replaceChildren(panel);
+        setStatus('Generation history loaded.');
+    }));
+    button.addEventListener('click', () => busy(async () => {
+        setStatus('Checking recommendation storage configuration…');
+        const probe = await api('/feed?limit=1');
+        let data;
+        if (probe.response.status === 403 && probe.data.error === 'Recommendation storage is disabled.') {
+            setStatus('Storage disabled. Generating a stateless preview…');
+            data = requireSuccess(await api(previewPath));
+        } else {
+            requireSuccess(probe);
+            setStatus('Generating and storing personalized recommendations…');
+            data = requireSuccess(await api('/generate', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}));
+            if (!data.recommendations_published) { setStatus('No new feed published. Previous saved feed retained.'); return; }
         }
-    });
+        results.replaceChildren();
+        render(data);
+        setStatus(`${data.recommendations_published ? 'Saved feed generated' : 'Stateless preview generated'} · ${data.candidate_recommendations?.length ?? 0} recommendations.`);
+    }));
 })();
 </script>
 

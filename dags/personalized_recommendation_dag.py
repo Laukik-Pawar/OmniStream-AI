@@ -11,12 +11,11 @@ from airflow.exceptions import AirflowSkipException
 
 logger = logging.getLogger(__name__)
 
-
 DAG_ID = "personalized_recommendation_generation"
 
 
 # ==========================================
-# 1. Configuration
+# 1. DAG configuration
 # ==========================================
 
 default_args = {
@@ -29,46 +28,44 @@ default_args = {
 
 
 # ==========================================
-# 2. Validate scheduler configuration
+# 2. Validate configuration
 # ==========================================
 
 def validate_scheduler_configuration():
 
-    scheduler_enabled = (
-        os.getenv(
-            "ENABLE_SCHEDULED_RECOMMENDATIONS",
-            "false"
-        ).lower() == "true"
+    from app.services.scheduled_credential_service import (
+        ScheduledCredentialService
     )
 
-    storage_enabled = (
-        os.getenv(
-            "ENABLE_RECOMMENDATION_STORAGE",
-            "false"
-        ).lower() == "true"
-    )
-
-    test_user = os.getenv(
+    user_identifier = os.getenv(
         "PERSISTENT_INTEREST_TEST_USER",
         ""
     ).strip()
 
-    if not scheduler_enabled:
+    try:
 
-        raise AirflowSkipException(
-            "Scheduled recommendation generation is disabled."
+        ScheduledCredentialService.validate_configuration(
+            user_identifier
         )
 
-    if not storage_enabled:
+    except PermissionError:
 
         raise AirflowSkipException(
-            "Recommendation storage is disabled."
-        )
+            "Scheduled recommendation generation is disabled "
+            "or account verification is incomplete."
+        ) from None
 
-    if not test_user or test_user.lower() == "youtube_user":
+    history_verified = (
+        os.getenv(
+            "SCHEDULED_HISTORY_VERIFIED",
+            "false"
+        ).lower() == "true"
+    )
+
+    if not history_verified:
 
         raise AirflowSkipException(
-            "No valid development test account configured."
+            "Historical interaction ownership is not verified."
         )
 
     if not os.getenv("DATABASE_URL"):
@@ -83,38 +80,152 @@ def validate_scheduler_configuration():
 
 
 # ==========================================
-# 3. Scheduled generation entry point
+# 3. Generate personalized recommendations
 # ==========================================
 
 def generate_personalized_recommendations():
 
-    # Import inside the task to avoid loading
-    # ML dependencies during DAG parsing.
+    from app.services.scheduled_credential_service import (
+        ScheduledCredentialService
+    )
 
     from app.services.personalized_recommendation_service import (
         PersonalizedRecommendationService
     )
 
-    from app.services.recommendation_storage_service import (
-        RecommendationStorageService
+    user_identifier = os.getenv(
+        "PERSISTENT_INTEREST_TEST_USER",
+        ""
+    ).strip()
+
+    # --------------------------------------
+    # Load verified credentials
+    # --------------------------------------
+
+    try:
+
+        identity = (
+            ScheduledCredentialService().load_credentials(
+                user_identifier
+            )
+        )
+
+    except PermissionError:
+
+        raise AirflowSkipException(
+            "Scheduled account authorization failed."
+        ) from None
+
+    # --------------------------------------
+    # Execute recommendation pipeline
+    # --------------------------------------
+
+    logger.info(
+        "Starting scheduled recommendation generation."
     )
 
-    # Initialize services to validate configuration.
+    service = PersonalizedRecommendationService()
 
-    PersonalizedRecommendationService()
-    RecommendationStorageService()
+    result = service.generate_and_store(
 
-    # Credential loading will be connected after
-    # verifying account ownership and isolation.
+        user_identifier=identity["user_identifier"],
 
-    raise AirflowSkipException(
-        "Scheduled generation is awaiting secure "
-        "credential integration."
+        reddit_credentials=identity["reddit_credentials"],
+
+        youtube_credentials=None,
+
+        trigger_type="scheduled"
+    )
+
+    # --------------------------------------
+    # Handle skipped generation
+    # --------------------------------------
+
+    status = result.get("status")
+
+    if status in (
+        "already_running",
+        "storage_disabled",
+        "scheduled_disabled",
+        "history_not_verified"
+    ):
+
+        raise AirflowSkipException(
+            f"Recommendation generation skipped: {status}"
+        )
+
+    # --------------------------------------
+    # Handle generation failure
+    # --------------------------------------
+
+    if not result.get("success"):
+
+        raise RuntimeError(
+            "Scheduled recommendation generation failed."
+        )
+
+    # --------------------------------------
+    # Validate publication
+    # --------------------------------------
+
+    storage_summary = result.get(
+        "storage_summary",
+        {}
+    )
+
+    if not storage_summary.get("published"):
+
+        raise AirflowSkipException(
+            "No new recommendations published. "
+            "Previous successful feed retained."
+        )
+
+    # --------------------------------------
+    # Log safe aggregate metrics
+    # --------------------------------------
+
+    logger.info(
+        "Recommendation generation completed."
+    )
+
+    logger.info(
+        "Run ID: %s",
+        result.get("run_id")
+    )
+
+    logger.info(
+        "Personalization mode: %s",
+        result.get("personalization_mode")
+    )
+
+    logger.info(
+        "Processed interactions: %s",
+        result.get("processed_interaction_count", 0)
+    )
+
+    logger.info(
+        "Interest profiles: %s",
+        len(result.get("interest_profiles", []))
+    )
+
+    logger.info(
+        "Generated queries: %s",
+        len(result.get("queries", []))
+    )
+
+    logger.info(
+        "Published recommendations: %s",
+        storage_summary.get("recommendation_count", 0)
+    )
+
+    logger.info(
+        "Publication status: %s",
+        storage_summary.get("status")
     )
 
 
 # ==========================================
-# 4. Define Airflow DAG
+# 4. Define DAG
 # ==========================================
 
 with DAG(
@@ -122,8 +233,8 @@ with DAG(
     dag_id=DAG_ID,
 
     description=(
-        "Generate and store personalized "
-        "OmniStream recommendations"
+        "Automatically generate and store "
+        "personalized OmniStream recommendations"
     ),
 
     default_args=default_args,
@@ -157,7 +268,6 @@ with DAG(
         python_callable=validate_scheduler_configuration,
 
         do_xcom_push=False
-
     )
 
     generate_recommendations = PythonOperator(
@@ -167,8 +277,6 @@ with DAG(
         python_callable=generate_personalized_recommendations,
 
         do_xcom_push=False
-
     )
 
     validate_configuration >> generate_recommendations
-
