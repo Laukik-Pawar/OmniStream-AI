@@ -80,6 +80,86 @@ def validate_scheduler_configuration():
 
 
 # ==========================================
+# Recommendation storage maintenance
+# ==========================================
+
+def maintain_recommendation_storage():
+
+    from app.services.recommendation_storage_service import (
+        RecommendationStorageService
+    )
+
+    user_identifier = os.getenv(
+        "PERSISTENT_INTEREST_TEST_USER",
+        ""
+    ).strip()
+
+    maintenance_enabled = (
+        os.getenv(
+            "ENABLE_RECOMMENDATION_MAINTENANCE",
+            "false"
+        ).lower() == "true"
+    )
+
+    if not maintenance_enabled:
+
+        logger.info(
+            "Recommendation maintenance is disabled."
+        )
+
+        return
+
+    if not user_identifier:
+
+        raise RuntimeError(
+            "Maintenance account is not configured."
+        )
+
+    storage = RecommendationStorageService()
+
+    result = storage.run_maintenance(
+
+        user_identifier=user_identifier,
+
+        # Automatic recovery remains disabled until
+        # worker termination can be verified safely.
+
+        recover_stale=False
+    )
+
+    status = result.get("status")
+
+    if status == "disabled":
+
+        logger.info(
+            "Recommendation maintenance skipped."
+        )
+
+        return
+
+    logger.info(
+        "Recommendation maintenance status: %s",
+        status
+    )
+
+    logger.info(
+        "Recovered runs: %s",
+        result.get("recovered_count", 0)
+    )
+
+    logger.info(
+        "Deleted expired runs: %s",
+        result.get("deleted_count", 0)
+    )
+
+    if status in ("failed", "partial_success"):
+
+        raise RuntimeError(
+            "Recommendation storage maintenance failed."
+        )
+
+
+# ==========================================
 # 3. Generate personalized recommendations
 # ==========================================
 
@@ -279,4 +359,23 @@ with DAG(
         do_xcom_push=False
     )
 
+    
+    maintain_storage = PythonOperator(
+
+        task_id="maintain_recommendation_storage",
+
+        python_callable=maintain_recommendation_storage,
+
+        do_xcom_push=False,
+
+        retries=1,
+
+        retry_delay=timedelta(minutes=5),
+
+        execution_timeout=timedelta(minutes=5)
+    )
+
+    validate_configuration >> maintain_storage
+
     validate_configuration >> generate_recommendations
+
