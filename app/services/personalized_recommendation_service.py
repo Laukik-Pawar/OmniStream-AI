@@ -1,0 +1,750 @@
+
+import os
+import logging
+
+from app.services.unified_history_service import UnifiedHistoryService
+from app.services.topic_grouping import group_interactions
+from app.services.interest_extractor import extract_interests
+from app.services.adaptive_preference_weighting import weight_preferences
+from app.services.query_generator import generate_queries
+from app.services.experimental_retrieval import retrieve_candidates
+from app.services.experimental_reranking import rerank_candidates
+from app.services.experimental_filtering import filter_candidates
+from app.services.experimental_context_ranking import apply_context_ranking
+from app.services.experimental_diversity import diversify_candidates
+from app.services.interaction_deduplication import get_interaction_identity
+from app.services.recommendation_storage_service import RecommendationStorageService
+
+
+logger = logging.getLogger(__name__)
+
+
+class PersonalizedRecommendationService:
+
+    def __init__(self):
+
+        self.history_service = UnifiedHistoryService()
+
+    # ==========================================
+    # 1. Validate user identity
+    # ==========================================
+
+    @staticmethod
+    def validate_identity(
+        user_identifier,
+        reddit_credentials
+    ):
+
+        if not isinstance(reddit_credentials, dict):
+            raise ValueError("Reddit credentials required")
+
+        reddit_username = (
+            reddit_credentials.get("username")
+            or reddit_credentials.get("reddit_username")
+        )
+
+        if (
+            not reddit_username
+            or not user_identifier
+            or user_identifier != reddit_username
+            or user_identifier.lower() == "youtube_user"
+        ):
+            raise ValueError("Invalid user identity")
+
+    # ==========================================
+    # 2. Persistent interest configuration
+    # ==========================================
+
+    @staticmethod
+    def persistence_allowed(user_identifier):
+
+        enabled = (
+            os.getenv(
+                "ENABLE_PERSISTENT_INTERESTS",
+                "false"
+            ).lower() == "true"
+        )
+
+        allowed_user = os.getenv(
+            "PERSISTENT_INTEREST_TEST_USER",
+            ""
+        )
+
+        return bool(
+            enabled
+            and allowed_user
+            and user_identifier == allowed_user
+        )
+
+    # ==========================================
+    # 3. Execute recommendation pipeline
+    # ==========================================
+
+    def generate(
+        self,
+        user_identifier,
+        reddit_credentials,
+        youtube_credentials=None,
+        retrieve=True,
+        rerank=True,
+        filter_consumed=True,
+        context=True,
+        diversify=True,
+        allow_persistence=False,
+        max_queries=5,
+        results_per_query=10,
+        top_k=20
+    ):
+
+        self.validate_identity(
+            user_identifier,
+            reddit_credentials
+        )
+
+        max_queries = max(1, min(int(max_queries), 5))
+        results_per_query = max(
+            1, min(int(results_per_query), 10)
+        )
+        top_k = max(1, min(int(top_k), 20))
+
+        # --------------------------------------
+        # Fetch unified history
+        # --------------------------------------
+
+        history_result = self.history_service.fetch_history(
+            user_identifier=user_identifier,
+            reddit_credentials=reddit_credentials,
+            youtube_credentials=youtube_credentials,
+            live_limit=50,
+            history_limit=100,
+            processing_limit=250
+        )
+
+        history = history_result["interactions"]
+
+        consumed_history = history_result[
+            "unique_interactions"
+        ]
+
+        history_summary = history_result["summary"]
+
+        if not history:
+
+            return {
+                "success": False,
+                "error": "No interaction history available.",
+                "history_summary": history_summary
+            }
+
+        # --------------------------------------
+        # Persistent interest evolution
+        # --------------------------------------
+
+        persistence_enabled = (
+            allow_persistence
+            and self.persistence_allowed(user_identifier)
+        )
+
+        persistent_success = False
+
+        persistent_summary = {
+            "status": "disabled",
+            "mode": "stateless"
+        }
+
+        if persistence_enabled:
+
+            try:
+
+                from app.services.interest_evolution_service import (
+                    InterestEvolutionService
+                )
+
+                evolution_result = (
+                    InterestEvolutionService().update_interests(
+                        user_identifier=user_identifier,
+                        incoming_interactions=history
+                    )
+                )
+
+                topic_groups = evolution_result[
+                    "topic_groups"
+                ]
+
+                interest_profiles = evolution_result[
+                    "interest_profiles"
+                ]
+
+                preference_results = {
+                    "profiles": interest_profiles,
+                    "summary": evolution_result[
+                        "preference_summary"
+                    ]
+                }
+
+                persistent_summary = evolution_result[
+                    "summary"
+                ]
+
+                consumed_history = (
+                    consumed_history
+                    + evolution_result["stored_interactions"]
+                )
+
+                persistent_success = bool(
+                    topic_groups and interest_profiles
+                )
+
+                if not persistent_success:
+
+                    persistent_summary["status"] = (
+                        "empty_profiles"
+                    )
+
+            except Exception:
+
+                logger.exception(
+                    "Persistent interest evolution failed"
+                )
+
+                persistent_summary = {
+                    "status": "error",
+                    "mode": "stateless_fallback"
+                }
+
+        # --------------------------------------
+        # Stateless fallback
+        # --------------------------------------
+
+        if not persistent_success:
+
+            topic_groups = group_interactions(history)
+
+            interest_profiles = extract_interests(
+                topic_groups
+            )
+
+            preference_results = weight_preferences(
+                topic_groups,
+                interest_profiles
+            )
+
+            interest_profiles = preference_results[
+                "profiles"
+            ]
+
+            persistent_summary["mode"] = (
+                "stateless_fallback"
+                if persistence_enabled
+                else "stateless"
+            )
+
+        personalization_mode = (
+            "persistent_incremental"
+            if persistent_success
+            else "stateless"
+        )
+
+        # --------------------------------------
+        # Generate personalized queries
+        # --------------------------------------
+
+        queries = generate_queries(
+            interest_profiles,
+            topic_groups,
+            max_queries=max_queries
+        )
+
+        # --------------------------------------
+        # Initialize pipeline stage results
+        # --------------------------------------
+
+        retrieval_results = {
+            "candidates": [],
+            "summary": {
+                "status": "not_requested"
+            }
+        }
+
+        filtering_results = {
+            "summary": {
+                "status": "not_requested"
+            },
+            "removed_candidates": []
+        }
+
+        context_results = {
+            "summary": {
+                "status": "not_requested"
+            },
+            "rejected_candidates": []
+        }
+
+        diversity_results = {
+            "summary": {
+                "status": "not_requested"
+            },
+            "rejected_candidates": []
+        }
+
+        candidates = []
+
+        # --------------------------------------
+        # Candidate retrieval
+        # --------------------------------------
+
+        if retrieve:
+
+            retrieval_results = retrieve_candidates(
+                queries,
+                results_per_query=results_per_query
+            )
+
+            candidates = retrieval_results["candidates"]
+
+            # ----------------------------------
+            # Semantic reranking
+            # ----------------------------------
+
+            if rerank:
+
+                candidates = rerank_candidates(
+                    candidates
+                )
+
+                # ------------------------------
+                # Consumed-content filtering
+                # ------------------------------
+
+                if filter_consumed:
+
+                    filtering_results = filter_candidates(
+                        candidates,
+                        consumed_history
+                    )
+
+                    candidates = filtering_results[
+                        "candidates"
+                    ]
+
+                # ------------------------------
+                # Context-aware ranking
+                # ------------------------------
+
+                if context:
+
+                    context_results = apply_context_ranking(
+                        candidates
+                    )
+
+                    candidates = context_results[
+                        "candidates"
+                    ]
+
+                # ------------------------------
+                # Diversity optimization
+                # ------------------------------
+
+                if diversify:
+
+                    diversity_results = diversify_candidates(
+                        candidates,
+                        top_k=top_k
+                    )
+
+                    candidates = diversity_results[
+                        "candidates"
+                    ]
+
+        # --------------------------------------
+        # Prepare stable recommendation identity
+        # --------------------------------------
+
+        final_candidates = []
+
+        for candidate in candidates:
+
+            item = dict(candidate)
+
+            identity = get_interaction_identity({
+                "source": "recommendation",
+                "url": item.get("url", ""),
+                "title": item.get("title", ""),
+                "content": item.get("snippet", "")
+            })
+
+            if not identity:
+                continue
+
+            item["canonical_identity"] = identity
+
+            item["personalized_rank"] = (
+                len(final_candidates) + 1
+            )
+
+            final_candidates.append(item)
+
+        # --------------------------------------
+        # Return dashboard-compatible response
+        # --------------------------------------
+
+        return {
+
+            "success": True,
+
+            "persistent_interests_enabled": (
+                persistent_success
+            ),
+
+            "persistent_interest_summary": (
+                persistent_summary
+            ),
+
+            "personalization_mode": (
+                personalization_mode
+            ),
+
+            "persistent_profile_count": (
+                persistent_summary.get(
+                    "total_profile_count", 0
+                )
+            ),
+
+            "stored_interaction_count": (
+                persistent_summary.get(
+                    "stored_interaction_count", 0
+                )
+            ),
+
+            "source_count": len(history),
+
+            "reddit_count": history_summary[
+                "reddit_count"
+            ],
+
+            "youtube_count": history_summary[
+                "youtube_count"
+            ],
+
+            "history_summary": history_summary,
+
+            "live_interaction_count": history_summary[
+                "total_live_count"
+            ],
+
+            "historical_interaction_count": history_summary[
+                "total_historical_count"
+            ],
+
+            "combined_interaction_count": history_summary[
+                "combined_count"
+            ],
+
+            "unique_interaction_count": history_summary[
+                "unique_count"
+            ],
+
+            "duplicates_removed": history_summary[
+                "duplicates_removed"
+            ],
+
+            "processed_interaction_count": history_summary[
+                "processed_count"
+            ],
+
+            "deduplication_summary": history_summary[
+                "deduplication_summary"
+            ],
+
+            "processing_summary": history_summary[
+                "processing_summary"
+            ],
+
+            "topic_groups": [
+
+                {
+                    "topic": group["topic"],
+                    "count": group["count"],
+                    "sources": group["sources"],
+                    "confidence": group["confidence"],
+                    "method": group["method"],
+                    "titles": [
+                        item.get("title", "")
+                        for item in group["interactions"]
+                    ]
+                }
+
+                for group in topic_groups
+            ],
+
+            "interest_profiles": interest_profiles,
+
+            "preference_summary": preference_results[
+                "summary"
+            ],
+
+            "queries": queries,
+
+            "candidate_recommendations": final_candidates,
+
+            "retrieval_summary": retrieval_results[
+                "summary"
+            ],
+
+            "filtering_summary": filtering_results[
+                "summary"
+            ],
+
+            "removed_candidates": filtering_results[
+                "removed_candidates"
+            ],
+
+            "context_summary": context_results[
+                "summary"
+            ],
+
+            "context_rejected_candidates": context_results[
+                "rejected_candidates"
+            ],
+
+            "diversity_summary": diversity_results[
+                "summary"
+            ],
+
+            "diversity_rejected_candidates": diversity_results[
+                "rejected_candidates"
+            ]
+        }
+
+    # ==========================================
+    # 4. Generate and persist recommendations
+    # ==========================================
+
+    def generate_and_store(
+        self,
+        user_identifier,
+        reddit_credentials,
+        youtube_credentials=None,
+        trigger_type="manual"
+    ):
+
+        self.validate_identity(
+            user_identifier,
+            reddit_credentials
+        )
+
+        # Explicit single-account development restriction.
+
+        storage_enabled = (
+            os.getenv(
+                "ENABLE_RECOMMENDATION_STORAGE",
+                "false"
+            ).lower() == "true"
+        )
+
+        allowed_user = os.getenv(
+            "PERSISTENT_INTEREST_TEST_USER",
+            ""
+        )
+
+        if (
+            not storage_enabled
+            or not allowed_user
+            or user_identifier != allowed_user
+        ):
+
+            return {
+                "success": False,
+                "status": "storage_disabled",
+                "error": "Recommendation storage is disabled."
+            }
+
+        # Scheduled execution remains disabled until
+        # credential ownership and isolation are verified.
+
+        if trigger_type == "scheduled":
+
+            return {
+                "success": False,
+                "status": "scheduled_disabled",
+                "error": "Scheduled execution is not enabled."
+            }
+
+        if trigger_type != "manual":
+            raise ValueError("Invalid trigger type")
+
+        storage = RecommendationStorageService()
+
+        run = storage.start_run(
+            user_identifier=user_identifier,
+            trigger_type=trigger_type
+        )
+
+        if run["status"] == "already_running":
+
+            return {
+                "success": False,
+                "status": "already_running",
+                "error": "Recommendation generation is already running."
+            }
+
+        run_id = run["run_id"]
+
+        try:
+
+            result = self.generate(
+                user_identifier=user_identifier,
+                reddit_credentials=reddit_credentials,
+                youtube_credentials=youtube_credentials,
+                retrieve=True,
+                rerank=True,
+                filter_consumed=True,
+                context=True,
+                diversify=True,
+                allow_persistence=True
+            )
+
+            if not result["success"]:
+
+                storage.fail_run(
+                    user_identifier=user_identifier,
+                    run_id=run_id,
+                    error_message="No usable interaction history."
+                )
+
+                result["run_id"] = run_id
+
+                return result
+
+            recommendations = result[
+                "candidate_recommendations"
+            ]
+
+            # ----------------------------------
+            # Determine generation status
+            # ----------------------------------
+
+            status = "success"
+
+            history_status = result[
+                "history_summary"
+            ].get("status")
+
+            retrieval_status = result[
+                "retrieval_summary"
+            ].get("status")
+
+            persistence_status = result[
+                "persistent_interest_summary"
+            ].get("status")
+
+            if (
+                history_status != "success"
+                or retrieval_status != "success"
+                or persistence_status in (
+                    "error",
+                    "partial_success",
+                    "empty_profiles"
+                )
+                or not recommendations
+            ):
+
+                status = "partial_success"
+
+            # ----------------------------------
+            # Store safe aggregate diagnostics
+            # ----------------------------------
+
+            diagnostics = {
+
+                "history_status": history_status,
+
+                "retrieval_status": retrieval_status,
+
+                "persistence_status": persistence_status,
+
+                "reddit_count": result["reddit_count"],
+
+                "youtube_count": result["youtube_count"],
+
+                "duplicates_removed": result[
+                    "duplicates_removed"
+                ],
+
+                "live_interaction_count": result[
+                    "live_interaction_count"
+                ],
+
+                "historical_interaction_count": result[
+                    "historical_interaction_count"
+                ],
+
+                "filtering_status": result[
+                    "filtering_summary"
+                ].get("status"),
+
+                "context_status": result[
+                    "context_summary"
+                ].get("status"),
+
+                "diversity_status": result[
+                    "diversity_summary"
+                ].get("status")
+            }
+
+            publication = storage.complete_run(
+                user_identifier=user_identifier,
+                run_id=run_id,
+                recommendations=recommendations,
+                personalization_mode=result[
+                    "personalization_mode"
+                ],
+                interaction_count=result[
+                    "processed_interaction_count"
+                ],
+                profile_count=len(
+                    result["interest_profiles"]
+                ),
+                query_count=len(result["queries"]),
+                diagnostics=diagnostics,
+                status=status
+            )
+
+            result["run_id"] = run_id
+
+            result["storage_summary"] = publication
+
+            result["recommendations_published"] = (
+                publication["published"]
+            )
+
+            return result
+
+        except Exception:
+
+            logger.exception(
+                "Personalized recommendation generation failed"
+            )
+
+            try:
+
+                storage.fail_run(
+                    user_identifier=user_identifier,
+                    run_id=run_id,
+                    error_message=(
+                        "Recommendation pipeline execution failed."
+                    )
+                )
+
+            except Exception:
+
+                logger.exception(
+                    "Unable to update failed recommendation run"
+                )
+
+            return {
+                "success": False,
+                "status": "failed",
+                "run_id": run_id,
+                "error": "Unable to generate personalized recommendations."
+            }

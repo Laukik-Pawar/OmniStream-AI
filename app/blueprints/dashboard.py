@@ -22,7 +22,13 @@ from app.services.experimental_filtering import filter_candidates
 from app.services.experimental_diversity import diversify_candidates
 from app.services.experimental_context_ranking import apply_context_ranking
 
+from app.services.personalized_recommendation_service import (
+    PersonalizedRecommendationService
+)
 
+from app.services.recommendation_storage_service import (
+    RecommendationStorageService
+)
 dashboard_bp = Blueprint('dashboard', __name__)
 
 
@@ -178,467 +184,349 @@ def ingest_reddit():
         }), 500
 
 
+
 # ==========================================================
-# EXPERIMENTAL PERSONALIZED RECOMMENDATION ENDPOINT
+# EXPERIMENTAL RECOMMENDATION ENDPOINTS
 # ==========================================================
 
+def get_experimental_identity():
 
-@dashboard_bp.route('/experimental/queries', methods=['GET'])
+    reddit_credentials = session.get(
+        "reddit_credentials"
+    )
+
+    if not isinstance(reddit_credentials, dict):
+        raise PermissionError("Connect Reddit first.")
+
+    reddit_username = (
+        reddit_credentials.get("username")
+        or reddit_credentials.get("reddit_username")
+    )
+
+    user_identifier = (
+        session.get("user_identifier")
+        or reddit_username
+    )
+
+    if (
+        not reddit_username
+        or user_identifier != reddit_username
+        or user_identifier.lower() == "youtube_user"
+    ):
+        raise PermissionError("Invalid session identity.")
+
+    return {
+        "user_identifier": user_identifier,
+        "reddit_credentials": reddit_credentials,
+        "youtube_credentials": session.get(
+            "youtube_credentials"
+        )
+    }
+
+
+def experimental_storage_allowed(user_identifier):
+
+    enabled = (
+        os.getenv(
+            "ENABLE_RECOMMENDATION_STORAGE",
+            "false"
+        ).lower() == "true"
+    )
+
+    allowed_user = os.getenv(
+        "PERSISTENT_INTEREST_TEST_USER",
+        ""
+    )
+
+    return bool(
+        enabled
+        and allowed_user
+        and user_identifier == allowed_user
+    )
+
+
+def experimental_response(payload, status=200):
+
+    response = jsonify(payload)
+
+    response.headers["Cache-Control"] = (
+        "no-store, private"
+    )
+
+    return response, status
+
+
+# ==========================================================
+# 1. STATELESS EXPERIMENTAL GENERATION
+# ==========================================================
+
+@dashboard_bp.route(
+    "/experimental/queries",
+    methods=["GET"]
+)
 def experimental_queries():
-
-    if 'reddit_credentials' not in session:
-
-        return jsonify({
-            'success': False,
-            'error': 'Connect Reddit to generate recommendations.'
-        }), 401
 
     try:
 
-        # --------------------------------------
-        # 1. Resolve existing session identity
-        # --------------------------------------
+        identity = get_experimental_identity()
 
-        reddit_credentials = session[
-            'reddit_credentials'
-        ]
+        service = PersonalizedRecommendationService()
 
-        youtube_credentials = session.get(
-            'youtube_credentials'
+        result = service.generate(
+
+            **identity,
+
+            retrieve=(
+                request.args.get("retrieve") == "1"
+            ),
+
+            rerank=(
+                request.args.get("rerank") == "1"
+            ),
+
+            filter_consumed=(
+                request.args.get("filter") == "1"
+            ),
+
+            context=(
+                request.args.get("context") == "1"
+            ),
+
+            diversify=(
+                request.args.get("diversify") == "1"
+            ),
+
+            allow_persistence=False
         )
 
-        reddit_username = (
-            reddit_credentials.get('username')
-            or reddit_credentials.get('reddit_username')
+        return experimental_response(
+            result,
+            200 if result["success"] else 422
         )
 
-        user_identifier = (
-            session.get('user_identifier')
-            or reddit_username
-        )
-
-        if not reddit_username or (
-            user_identifier != reddit_username
-        ):
-
-            return jsonify({
-                'success': False,
-                'error': 'Invalid session identity. Reconnect Reddit.'
-            }), 400
-
-        # --------------------------------------
-        # 2. Fetch unified interaction history
-        # --------------------------------------
-
-        unified_service = UnifiedHistoryService()
-
-        history_result = unified_service.fetch_history(
-            user_identifier=user_identifier,
-            reddit_credentials=reddit_credentials,
-            youtube_credentials=youtube_credentials,
-            live_limit=50,
-            history_limit=100,
-            processing_limit=250
-        )
-
-        history = history_result[
-            "interactions"
-        ]
-
-        consumed_history = history_result[
-            "unique_interactions"
-        ]
-
-        history_summary = history_result[
-            "summary"
-        ]
-
-        if not history:
-
-            return jsonify({
-                'success': False,
-                'error': 'No interaction history available.',
-                'history_summary': history_summary
-            }), 422
-
-
-        # --------------------------------------
-        # 3. Persistent interest evolution
-        # --------------------------------------
-
-        persistence_enabled = (
-            os.getenv(
-                "ENABLE_PERSISTENT_INTERESTS", "false"
-            ).lower() == "true"
-        )
-
-        allowed_user = os.getenv(
-            "PERSISTENT_INTEREST_TEST_USER", ""
-        )
-
-        persistent_summary = {
-            "status": "disabled",
-            "mode": "stateless"
-        }
-
-        persistent_success = False
-
-        if (
-            persistence_enabled
-            and allowed_user
-            and user_identifier == allowed_user
-        ):
-
-            try:
-
-                from app.services.interest_evolution_service import InterestEvolutionService
-
-                evolution_service = InterestEvolutionService()
-
-                evolution_result = (
-                    evolution_service.update_interests(
-                        user_identifier=user_identifier,
-                        incoming_interactions=history
-                    )
-                )
-
-                topic_groups = evolution_result[
-                    "topic_groups"
-                ]
-
-                interest_profiles = evolution_result[
-                    "interest_profiles"
-                ]
-
-                preference_results = {
-                    "profiles": interest_profiles,
-
-                    "summary": evolution_result[
-                        "preference_summary"
-                    ]
-                }
-
-                persistent_summary = evolution_result[
-                    "summary"
-                ]
-
-                # Include previously processed interactions
-                # in consumed-content filtering.
-
-                consumed_history = (
-                    consumed_history
-                    + evolution_result["stored_interactions"]
-                )
-
-                persistent_success = bool(
-                    topic_groups and interest_profiles
-                )
-
-                if not persistent_success:
-
-                    persistent_summary["status"] = (
-                        "empty_profiles"
-                    )
-
-            except Exception:
-
-                logging.exception(
-                    "Persistent interest update failed."
-                )
-
-                persistent_summary = {
-                    "status": "error",
-                    "mode": "stateless_fallback"
-                }
-
-        # --------------------------------------
-        # 4. Stateless fallback
-        # --------------------------------------
-
-        if not persistent_success:
-
-            topic_groups = group_interactions(
-                history
-            )
-
-            interest_profiles = extract_interests(
-                topic_groups
-            )
-
-            preference_results = weight_preferences(
-                topic_groups,
-                interest_profiles
-            )
-
-            interest_profiles = preference_results[
-                "profiles"
-            ]
-
-            persistent_summary["mode"] = (
-                "stateless_fallback"
-                if persistence_enabled
-                else "stateless"
-            )
-
-
-        # --------------------------------------
-        # 6. Search query generation
-        # --------------------------------------
-
-        queries = generate_queries(
-            interest_profiles,
-            topic_groups,
-            max_queries=5
-        )
-
-        # --------------------------------------
-        # 7. Initialize recommendation stages
-        # --------------------------------------
-
-        retrieval_results = {
-            "candidates": [],
-            "summary": {
-                "status": "not_requested"
-            }
-        }
-
-        filtering_results = {
-            "summary": {
-                "status": "not_requested"
-            },
-            "removed_candidates": []
-        }
-
-        context_results = {
-            "summary": {
-                "status": "not_requested"
-            },
-            "rejected_candidates": []
-        }
-
-        diversity_results = {
-            "summary": {
-                "status": "not_requested"
-            },
-            "rejected_candidates": []
-        }
-
-        # --------------------------------------
-        # 8. Candidate retrieval
-        # --------------------------------------
-
-        if request.args.get("retrieve") == "1":
-
-            retrieval_results = retrieve_candidates(
-                queries,
-                results_per_query=10
-            )
-
-            # ----------------------------------
-            # 9. Semantic reranking
-            # ----------------------------------
-
-            if request.args.get("rerank") == "1":
-
-                retrieval_results["candidates"] = (
-                    rerank_candidates(
-                        retrieval_results["candidates"]
-                    )
-                )
-
-                # ------------------------------
-                # 10. Consumed-content filtering
-                # ------------------------------
-
-                if request.args.get("filter") == "1":
-
-                    filtering_results = filter_candidates(
-                        retrieval_results["candidates"],
-                        consumed_history
-                    )
-
-                    retrieval_results["candidates"] = (
-                        filtering_results["candidates"]
-                    )
-
-                # ------------------------------
-                # 11. Context-aware ranking
-                # ------------------------------
-
-                if request.args.get("context") == "1":
-
-                    context_results = apply_context_ranking(
-                        retrieval_results["candidates"]
-                    )
-
-                    retrieval_results["candidates"] = (
-                        context_results["candidates"]
-                    )
-
-                # ------------------------------
-                # 12. Diversity ranking
-                # ------------------------------
-
-                if request.args.get("diversify") == "1":
-
-                    diversity_results = diversify_candidates(
-                        retrieval_results["candidates"],
-                        top_k=20
-                    )
-
-                    retrieval_results["candidates"] = (
-                        diversity_results["candidates"]
-                    )
-
-        # --------------------------------------
-        # 13. Return diagnostic JSON
-        # --------------------------------------
-
-        return jsonify({
-
-            'success': True,
-
-            'persistent_interests_enabled': persistent_success,
-            'persistent_interest_summary': persistent_summary,
-            'personalization_mode': (
-                'persistent_incremental' if persistent_success else 'stateless'
-            ),
-            'persistent_profile_count': persistent_summary.get('total_profile_count', 0),
-            'stored_interaction_count': persistent_summary.get('stored_interaction_count', 0),
-
-            # Existing frontend-compatible fields
-
-            'source_count': len(history),
-
-            'reddit_count': history_summary[
-                "reddit_count"
-            ],
-
-            'youtube_count': history_summary[
-                "youtube_count"
-            ],
-
-            # New historical retrieval statistics
-
-            'history_summary': history_summary,
-
-            'live_interaction_count': (
-                history_summary["total_live_count"]
-            ),
-
-            'historical_interaction_count': (
-                history_summary["total_historical_count"]
-            ),
-
-            'combined_interaction_count': (
-                history_summary["combined_count"]
-            ),
-
-            'unique_interaction_count': (
-                history_summary["unique_count"]
-            ),
-
-            'duplicates_removed': (
-                history_summary["duplicates_removed"]
-            ),
-
-            'processed_interaction_count': (
-                history_summary["processed_count"]
-            ),
-
-            'deduplication_summary': (
-                history_summary["deduplication_summary"]
-            ),
-
-            'processing_summary': (
-                history_summary["processing_summary"]
-            ),
-
-            # Topic grouping
-
-            'topic_groups': [
-
-                {
-                    'topic': group['topic'],
-
-                    'count': group['count'],
-
-                    'sources': group['sources'],
-
-                    'confidence': group['confidence'],
-
-                    'method': group['method'],
-
-                    'titles': [
-                        item.get('title', '')
-                        for item in group['interactions']
-                    ]
-                }
-
-                for group in topic_groups
-            ],
-
-            # Interest profiles
-
-            'interest_profiles': interest_profiles,
-
-            'preference_summary': (
-                preference_results["summary"]
-            ),
-
-            # Generated queries
-
-            'queries': queries,
-
-            # Recommendation results
-
-            'candidate_recommendations': (
-                retrieval_results["candidates"]
-            ),
-
-            'retrieval_summary': (
-                retrieval_results["summary"]
-            ),
-
-            'filtering_summary': (
-                filtering_results["summary"]
-            ),
-
-            'removed_candidates': (
-                filtering_results["removed_candidates"]
-            ),
-
-            'context_summary': (
-                context_results["summary"]
-            ),
-
-            'context_rejected_candidates': (
-                context_results["rejected_candidates"]
-            ),
-
-            'diversity_summary': (
-                diversity_results["summary"]
-            ),
-
-            'diversity_rejected_candidates': (
-                diversity_results["rejected_candidates"]
-            )
-        })
-
-    except ValueError as exc:
-
-        return jsonify({
-            'success': False,
-            'error': str(exc)
-        }), 400
+    except PermissionError:
+
+        return experimental_response({
+            "success": False,
+            "error": "Connect Reddit again."
+        }, 401)
 
     except Exception:
 
         logging.exception(
-            'Experimental recommendation generation failed'
+            "Experimental recommendation generation failed"
         )
 
-        return jsonify({
-            'success': False,
-            'error': 'Unable to generate recommendations.'
-        }), 500
+        return experimental_response({
+            "success": False,
+            "error": "Unable to generate recommendations."
+        }, 500)
+
+
+# ==========================================================
+# 2. GENERATE AND STORE PERSONALIZED FEED
+# ==========================================================
+
+@dashboard_bp.route(
+    "/experimental/generate",
+    methods=["POST"]
+)
+def experimental_generate():
+
+    try:
+
+        identity = get_experimental_identity()
+
+        if not experimental_storage_allowed(
+            identity["user_identifier"]
+        ):
+
+            return experimental_response({
+                "success": False,
+                "error": "Recommendation storage is disabled."
+            }, 403)
+
+        # Restrict browser requests to the same origin.
+        # Keep disabled outside verified local development.
+
+        origin = request.headers.get("Origin")
+
+        if (
+            not origin
+            or origin != request.host_url.rstrip("/")
+            or not request.is_json
+        ):
+
+            return experimental_response({
+                "success": False,
+                "error": "Invalid request origin or format."
+            }, 403)
+
+        service = PersonalizedRecommendationService()
+
+        result = service.generate_and_store(
+
+            **identity,
+
+            trigger_type="manual"
+        )
+
+        if result.get("status") == "already_running":
+
+            return experimental_response(
+                result, 409
+            )
+
+        if result.get("status") == "failed":
+
+            return experimental_response(
+                result, 500
+            )
+
+        return experimental_response(
+            result,
+            200 if result["success"] else 422
+        )
+
+    except PermissionError:
+
+        return experimental_response({
+            "success": False,
+            "error": "Connect Reddit again."
+        }, 401)
+
+    except Exception:
+
+        logging.exception(
+            "Stored recommendation generation failed"
+        )
+
+        return experimental_response({
+            "success": False,
+            "error": "Unable to generate personalized feed."
+        }, 500)
+
+
+# ==========================================================
+# 3. RETRIEVE LATEST STORED FEED
+# ==========================================================
+
+@dashboard_bp.route(
+    "/experimental/feed",
+    methods=["GET"]
+)
+def experimental_feed():
+
+    try:
+
+        identity = get_experimental_identity()
+
+        user_identifier = identity["user_identifier"]
+
+        if not experimental_storage_allowed(
+            user_identifier
+        ):
+
+            return experimental_response({
+                "success": False,
+                "error": "Recommendation storage is disabled."
+            }, 403)
+
+        limit = request.args.get(
+            "limit", 20, type=int
+        )
+
+        offset = request.args.get(
+            "offset", 0, type=int
+        )
+
+        storage = RecommendationStorageService()
+
+        result = storage.get_latest_feed(
+            user_identifier=user_identifier,
+            limit=limit,
+            offset=offset
+        )
+
+        return experimental_response({
+            "success": True,
+            **result
+        })
+
+    except PermissionError:
+
+        return experimental_response({
+            "success": False,
+            "error": "Connect Reddit again."
+        }, 401)
+
+    except Exception:
+
+        logging.exception(
+            "Unable to retrieve personalized feed"
+        )
+
+        return experimental_response({
+            "success": False,
+            "error": "Unable to retrieve personalized feed."
+        }, 500)
+
+
+# ==========================================================
+# 4. RECOMMENDATION GENERATION HISTORY
+# ==========================================================
+
+@dashboard_bp.route(
+    "/experimental/runs",
+    methods=["GET"]
+)
+def experimental_runs():
+
+    try:
+
+        identity = get_experimental_identity()
+
+        user_identifier = identity["user_identifier"]
+
+        if not experimental_storage_allowed(
+            user_identifier
+        ):
+
+            return experimental_response({
+                "success": False,
+                "error": "Recommendation storage is disabled."
+            }, 403)
+
+        limit = request.args.get(
+            "limit", 10, type=int
+        )
+
+        storage = RecommendationStorageService()
+
+        result = storage.get_run_history(
+            user_identifier=user_identifier,
+            limit=limit
+        )
+
+        return experimental_response({
+            "success": True,
+            **result
+        })
+
+    except PermissionError:
+
+        return experimental_response({
+            "success": False,
+            "error": "Connect Reddit again."
+        }, 401)
+
+    except Exception:
+
+        logging.exception(
+            "Unable to retrieve recommendation history"
+        )
+
+        return experimental_response({
+            "success": False,
+            "error": "Unable to retrieve recommendation history."
+        }, 500)
