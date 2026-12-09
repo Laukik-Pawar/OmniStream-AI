@@ -2,7 +2,9 @@
 import os
 import logging
 import time
-
+from app.services.clustering_evaluation import (
+    evaluate_clustering
+)
 from app.services.recommendation_evaluation import (
     evaluate_recommendations
 )
@@ -228,10 +230,17 @@ class PersonalizedRecommendationService:
         # --------------------------------------
         # Stateless fallback
         # --------------------------------------
-
+        clustering_seconds = None
         if not persistent_success:
 
+            clustering_started_at = time.perf_counter()
+
             topic_groups = group_interactions(history)
+
+            clustering_seconds = round(
+                time.perf_counter() - clustering_started_at,
+                4
+            )
 
             interest_profiles = extract_interests(
                 topic_groups
@@ -257,6 +266,58 @@ class PersonalizedRecommendationService:
             if persistent_success
             else "stateless"
         )
+
+        # --------------------------------------
+        # Clustering quality evaluation
+        # --------------------------------------
+
+        clustering_evaluation = {
+            "status": "not_evaluated"
+        }
+
+        try:
+
+            if persistent_success:
+
+                # Persistent profiles use a different
+                # grouping algorithm and history scope.
+
+                clustering_evaluation = {
+                    "status": "not_applicable",
+                    "reason": (
+                        "Persistent interest evolution "
+                        "requires separate evaluation."
+                    )
+                }
+
+            else:
+
+                clustering_evaluation = evaluate_clustering(
+
+                    groups=topic_groups,
+
+                    input_count=len(history),
+
+                    execution_seconds=clustering_seconds
+                )
+
+                clustering_evaluation["mode"] = (
+                    "stateless"
+                )
+
+        except Exception:
+
+            logger.exception(
+                "Clustering quality evaluation failed"
+            )
+
+            clustering_evaluation = {
+                "status": "error",
+                "error": (
+                    "Unable to evaluate clustering quality."
+                )
+            }
+
 
         # --------------------------------------
         # Generate personalized search queries
@@ -486,8 +547,10 @@ class PersonalizedRecommendationService:
 
         return {
 
+            
             "success": True,
             "evaluation_summary": evaluation_summary,
+            "clustering_evaluation": clustering_evaluation,
 
             "persistent_interests_enabled": (
                 persistent_success
@@ -862,6 +925,10 @@ class PersonalizedRecommendationService:
 
                 "evaluation_summary": result.get(
                     "evaluation_summary",
+                    {}
+                ),
+                "clustering_evaluation": result.get(
+                    "clustering_evaluation",
                     {}
                 ),
             }
