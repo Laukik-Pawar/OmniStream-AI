@@ -17,5 +17,5 @@ torch
 apache-airflow[fab]==2.10.5
 asyncpg
 python-dotenv
-Flask-Session>=0.8,<0.9
-redis>=5,<6
+Flask-Session==0.5.0
+redis
