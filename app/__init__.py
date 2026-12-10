@@ -1,5 +1,7 @@
 import os
 from flask import Flask
+from flask_session import Session
+from redis import Redis
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -9,11 +11,25 @@ from app.config import config_dict
 
 
 
-def create_app(config_name='default'):
+def create_app(config_name=None):
     """Flask application factory."""
+    config_name = config_name or os.getenv('APP_ENV', 'production')
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_object(config_dict[config_name])
-    app.secret_key = os.environ.get("FLASK_SECRET_KEY", "super-secret-default-key")
+    secret = os.getenv("FLASK_SECRET_KEY")
+    if not secret or len(secret) < 32 or secret in {"super-secret-default-key", "a-secure-development-key-123"}:
+        raise RuntimeError("Set a strong FLASK_SECRET_KEY (at least 32 characters).")
+    app.secret_key = secret
+    app.config.update(
+        SESSION_TYPE="redis",
+        SESSION_REDIS=Redis.from_url(os.getenv("REDIS_URL", "redis://redis:6379/0")),
+        SESSION_COOKIE_NAME="omnistream_session_v1",
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.getenv("ALLOW_INSECURE_OAUTH", "false").lower() != "true",
+        SESSION_PERMANENT=False,
+    )
+    Session(app)
     try:
         os.makedirs(app.instance_path, exist_ok=True)
     except OSError:
