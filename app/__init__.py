@@ -1,5 +1,6 @@
 import os
 from flask import Flask
+from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_session import Session
 from redis import Redis
 try:
@@ -16,6 +17,8 @@ def create_app(config_name=None):
     config_name = config_name or os.getenv('APP_ENV', 'production')
     app = Flask(__name__, instance_relative_config=True)
     app.config.from_object(config_dict[config_name])
+    if os.getenv('TRUST_NGINX_PROXY', 'false').lower() == 'true':
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1)
     secret = os.getenv("FLASK_SECRET_KEY")
     if not secret or len(secret) < 32 or secret in {"super-secret-default-key", "a-secure-development-key-123"}:
         raise RuntimeError("Set a strong FLASK_SECRET_KEY (at least 32 characters).")
