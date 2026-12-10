@@ -1,6 +1,6 @@
-
 import re
 import logging
+import unicodedata
 
 import numpy as np
 
@@ -102,10 +102,10 @@ def clean_phrase(phrase):
         phrase
     )
 
-    phrase = re.sub(
-        r"[^\w\s-]",
-        " ",
-        phrase
+    phrase = "".join(
+        ch if ch.isalnum() or ch.isspace() or ch == "-"
+        or unicodedata.category(ch).startswith("M") else " "
+        for ch in unicodedata.normalize("NFC", phrase)
     )
 
     words = [
@@ -262,7 +262,8 @@ def build_candidates(profile, interactions):
             set(phrase_analyzer(title)),
             key=lambda phrase: (
                 len(phrase.split()),
-                len(phrase)
+                len(phrase),
+                phrase
             ),
             reverse=True
         )
@@ -281,7 +282,8 @@ def build_candidates(profile, interactions):
             set(phrase_analyzer(content)),
             key=lambda phrase: (
                 len(phrase.split()),
-                len(phrase)
+                len(phrase),
+                phrase
             ),
             reverse=True
         )
@@ -328,69 +330,33 @@ def rank_candidates(candidates):
     }
 
     try:
-
-        embeddings = _embed_texts(
-            contexts + subjects
-        )
-
-        similarities = cosine_similarity(
-            embeddings[len(contexts):],
-            embeddings[:len(contexts)]
-        )
-
+        texts = contexts + subjects
+        embeddings = np.concatenate([
+            np.asarray(_embed_texts(texts[i:i + 64]), dtype=float)
+            for i in range(0, len(texts), 64)
+        ], axis=0)
+        norms = np.linalg.norm(embeddings, axis=1)
+        if not np.isfinite(embeddings).all() or np.any(norms == 0):
+            raise ValueError("Invalid embeddings")
+        embeddings /= norms[:, None]
         for item in candidates:
-
-            semantic = float(
-                np.clip(
-                    similarities[
-                        subject_index[item["subject"]],
-                        context_index[item["context"]]
-                    ],
-                    0,
-                    1
-                )
-            )
-
-            specificity = min(
-                len(item["subject"].split()) / 4,
-                1.0
-            )
-
-            origin_bonus = {
-                "interest": 0.10,
-                "title": 0.08,
-                "description": 0.0
-            }.get(item["origin"], 0.0)
-
-            item["score"] = (
-                0.8 * semantic
-                + 0.2 * specificity
-                + origin_bonus
-            )
-
+            semantic = float(np.clip(np.dot(
+                embeddings[len(contexts) + subject_index[item["subject"]]],
+                embeddings[context_index[item["context"]]]
+            ), 0, 1))
             item["semantic_score"] = semantic
-
     except Exception:
-
-        logger.exception(
-            "Query candidate semantic scoring failed."
-        )
-
+        logger.exception("Query candidate semantic scoring failed")
         for item in candidates:
-
-            item["score"] = (
-                0.2 * min(
-                    len(item["subject"].split()) / 4,
-                    1.0
-                )
-                + (
-                    0.1
-                    if item["origin"] == "interest"
-                    else 0.0
-                )
-            )
-
             item["semantic_score"] = None
+
+    for item in candidates:
+        words = item["subject"].split()
+        specificity = min(len(set(words)) / 4, 1.0)
+        support = len(get_tokens(item["subject"]) & get_tokens(item["context"])) / max(1, len(get_tokens(item["subject"])))
+        origin = {"interest": 1.0, "title": 0.8, "description": 0.3}.get(item["origin"], 0.0)
+        semantic = item["semantic_score"]
+        item["score"] = (0.70 * semantic + 0.15 * specificity + 0.10 * support + 0.05 * origin) if semantic is not None else (0.45 * specificity + 0.40 * support + 0.15 * origin)
 
     return sorted(
         candidates,
@@ -457,156 +423,98 @@ def generate_queries(
     )
 
     query_pool = []
-
-    # 1. Generate candidates per interest group.
+    all_candidates = []
+    profiles = {}
     for group_id, profile in enumerate(ranked_profiles):
-
-        # Exclude profiles outside the active
-        # preference windows.
-        if profile.get("preference_score", 0) <= 0:
+        weight = float(profile.get("preference_score", 0))
+        if not np.isfinite(weight) or weight <= 0:
             continue
+        profiles[group_id] = profile
+        interactions = groups.get(group_key(profile.get("titles", [])), [])
+        for candidate in build_candidates(profile, interactions):
+            candidate["group_id"] = group_id
+            all_candidates.append(candidate)
 
-        key = group_key(
-            profile.get("titles", [])
-        )
+    ranked = rank_candidates(all_candidates)
+    counts = {}
+    seen = set()
+    for candidate in ranked:
+        group_id = candidate["group_id"]
+        semantic = candidate["semantic_score"]
+        if semantic is not None and semantic < 0.35:
+            continue
+        if counts.get(group_id, 0) >= 8:
+            continue
+        profile = profiles[group_id]
+        subject = candidate["subject"]
+        # Only append English intent when the subject itself supports it.
+        intent = select_intent(subject, subject) if subject.isascii() else ""
+        query = subject
+        if intent and not get_tokens(intent).issubset(get_tokens(subject)):
+            query = f"{subject} {intent}"
+        key = (group_id, query, candidate["source"])
+        if key in seen:
+            continue
+        seen.add(key)
+        counts[group_id] = counts.get(group_id, 0) + 1
+        query_pool.append({
+            "query": query, "keywords": subject.split(),
+            "topic": profile.get("topic", ""),
+            "interests": profile.get("interests", []),
+            "sources": profile.get("sources", []),
+            "source": candidate["source"],
+            "preference_score": float(profile["preference_score"]),
+            "query_quality": round(candidate["score"], 4),
+            "semantic_score": round(semantic, 4) if semantic is not None else None,
+            "origin": candidate["origin"], "intent": intent,
+            "original_titles": profile.get("titles", []), "group_id": group_id
+        })
 
-        interactions = groups.get(key, [])
+    if not query_pool:
+        return []
 
-        candidates = build_candidates(
-            profile,
-            interactions
-        )
-
-        candidates = rank_candidates(candidates)
-
-        # Keep a few alternatives for diversity.
-        for candidate in candidates[:5]:
-
-            semantic = candidate["semantic_score"]
-
-            if semantic is not None and semantic < 0.35:
-                continue
-
-            subject = candidate["subject"]
-
-            intent = select_intent(
-                subject,
-                candidate["context"]
-            )
-
-            if (
-                intent
-                and not get_tokens(intent).issubset(
-                    get_tokens(subject)
-                )
-            ):
-                query = f"{subject} {intent}"
-
-            else:
-                query = subject
-
-            query_pool.append({
-                "query": query,
-                "keywords": subject.split(),
-                "topic": profile.get("topic", ""),
-                "interests": profile.get("interests", []),
-                "sources": profile.get("sources", []),
-                "source": candidate["source"],
-                "preference_score": profile.get(
-                    "preference_score", 0
-                ),
-                "query_quality": round(
-                    candidate["score"], 4
-                ),
-                "semantic_score": (
-                    round(semantic, 4)
-                    if semantic is not None
-                    else None
-                ),
-                "origin": candidate["origin"],
-                "intent": intent,
-                "original_titles": profile.get(
-                    "titles", []
-                ),
-                "group_id": group_id
-            })
-
-    # 2. Prioritize preferences, then query quality.
-    query_pool.sort(
-        key=lambda item: (
-            item["preference_score"],
-            item["query_quality"]
-        ),
-        reverse=True
-    )
+    vectors = None
+    try:
+        texts = [item["query"] for item in query_pool]
+        vectors = np.concatenate([
+            np.asarray(_embed_texts(texts[i:i + 64]), dtype=float)
+            for i in range(0, len(texts), 64)
+        ], axis=0)
+        if not np.isfinite(vectors).all():
+            raise ValueError("Invalid query embeddings")
+        norms = np.linalg.norm(vectors, axis=1)
+        if np.any(norms == 0):
+            raise ValueError("Zero query embedding")
+        vectors /= norms[:, None]
+    except Exception:
+        logger.exception("Query redundancy embeddings unavailable")
+        vectors = None
 
     selected = []
+    selected_indices = []
     selected_groups = set()
-    seen_queries = []
-
-    def add_query(candidate):
-
-        if len(selected) >= max_queries:
-            return False
-
-        if candidate["group_id"] in selected_groups:
-            return False
-
-        if is_similar_query(
-            candidate["query"],
-            seen_queries
-        ):
-            return False
-
-        selected.append(candidate)
-
-        selected_groups.add(
-            candidate["group_id"]
-        )
-
-        seen_queries.append(
-            candidate["query"]
-        )
-
-        return True
-
-    # 3. Select the strongest overall query.
-    if query_pool:
-
-        add_query(query_pool[0])
-
-    # 4. Reserve representation for both platforms
-    # when eligible candidates are available.
-    for platform in ["reddit", "youtube"]:
-
-        if any(
-            item["source"] == platform
-            for item in selected
-        ):
-            continue
-
-        for candidate in query_pool:
-
-            if candidate["source"] != platform:
+    selected_sources = set()
+    max_weight = max(item["preference_score"] for item in query_pool)
+    while len(selected) < max_queries:
+        best = None
+        best_score = -1.0
+        for i, item in enumerate(query_pool):
+            if item["group_id"] in selected_groups:
                 continue
-
-            if add_query(candidate):
-                break
-
-    # 5. Fill remaining slots by preference.
-    for candidate in query_pool:
-
-        if len(selected) >= max_queries:
+            if is_similar_query(item["query"], [q["query"] for q in selected]):
+                continue
+            if vectors is not None and any(float(vectors[i] @ vectors[j]) >= 0.88 for j in selected_indices):
+                continue
+            source_bonus = float(item["source"] in {"reddit", "youtube"} and item["source"] not in selected_sources)
+            score = (0.80 * item["preference_score"] / max_weight
+                     + 0.15 * item["query_quality"] + 0.05 * source_bonus)
+            if score > best_score:
+                best, best_score = i, score
+        if best is None:
             break
-
-        add_query(candidate)
-
-    selected.sort(
-        key=lambda item: (
-            item["preference_score"],
-            item["query_quality"]
-        ),
-        reverse=True
-    )
-
+        item = query_pool[best]
+        selected.append(item)
+        selected_indices.append(best)
+        selected_groups.add(item["group_id"])
+        selected_sources.add(item["source"])
     return selected

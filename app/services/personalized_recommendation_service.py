@@ -2,6 +2,9 @@
 import os
 import logging
 import time
+from app.services.query_evaluation import (
+    evaluate_queries
+)
 from app.services.clustering_evaluation import (
     evaluate_clustering
 )
@@ -319,15 +322,78 @@ class PersonalizedRecommendationService:
             }
 
 
+        
         # --------------------------------------
         # Generate personalized search queries
         # --------------------------------------
+
+        query_started_at = time.perf_counter()
 
         queries = generate_queries(
             interest_profiles,
             topic_groups,
             max_queries=max_queries
         )
+
+        query_generation_seconds = round(
+            time.perf_counter() - query_started_at,
+            4
+        )
+
+        # --------------------------------------
+        # Query quality evaluation
+        # --------------------------------------
+
+        query_evaluation_started_at = (
+            time.perf_counter()
+        )
+
+        try:
+
+            query_evaluation = evaluate_queries(
+
+                queries=queries,
+
+                interest_profiles=interest_profiles,
+
+                max_queries=max_queries,
+
+                execution_seconds=(
+                    query_generation_seconds
+                ),
+
+                evaluate_semantic=True
+            )
+
+            if (
+                query_evaluation.get(
+                    "semantic_redundancy", {}
+                ).get("status") == "error"
+            ):
+
+                query_evaluation["status"] = (
+                    "partial_success"
+                )
+
+        except Exception:
+
+            logger.exception(
+                "Query quality evaluation failed"
+            )
+
+            query_evaluation = {
+                "status": "error",
+                "error": (
+                    "Unable to evaluate query quality."
+                )
+            }
+
+        query_evaluation["evaluation_seconds"] = round(
+            time.perf_counter()
+            - query_evaluation_started_at,
+            4
+        )
+
 
         # --------------------------------------
         # Initialize pipeline stage results
@@ -551,6 +617,7 @@ class PersonalizedRecommendationService:
             "success": True,
             "evaluation_summary": evaluation_summary,
             "clustering_evaluation": clustering_evaluation,
+            "query_evaluation": query_evaluation,
 
             "persistent_interests_enabled": (
                 persistent_success
@@ -927,8 +994,9 @@ class PersonalizedRecommendationService:
                     "evaluation_summary",
                     {}
                 ),
-                "clustering_evaluation": result.get(
-                    "clustering_evaluation",
+
+                "query_evaluation": result.get(
+                    "query_evaluation",
                     {}
                 ),
             }
