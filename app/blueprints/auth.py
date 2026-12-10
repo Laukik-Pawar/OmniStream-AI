@@ -9,7 +9,10 @@ except ImportError:
     Flow = None
 import praw
 
-os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
+if os.getenv('ALLOW_INSECURE_OAUTH', 'false').lower() == 'true':
+    os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
+else:
+    os.environ.pop('OAUTHLIB_INSECURE_TRANSPORT', None)
 auth_bp = Blueprint('auth', __name__)
 
 # --- CONFIGURATION ---
@@ -57,6 +60,9 @@ def save_credentials_to_db(user_identifier: str, platform: str, credentials_dict
 # --- YOUTUBE ROUTES ---
 @auth_bp.route('/youtube/login')
 def youtube_login():
+    owner = session.get('user_identifier')
+    if not owner or owner == 'youtube_user' or (session.get('reddit_credentials') or {}).get('username') != owner:
+        return redirect(url_for('auth.reddit_login'))
     if Flow is None:
         return "google-auth-oauthlib is not installed", 500
 
@@ -71,12 +77,16 @@ def youtube_login():
         prompt='consent'               # forces refresh_token
     )
     session['state'] = state
+    session['youtube_oauth_owner'] = owner
     return redirect(authorization_url)
 
 
 @auth_bp.route('/oauth2callback')
 def oauth2callback():
-    state = session.get('state')
+    state = session.pop('state', None)
+    owner = session.pop('youtube_oauth_owner', None)
+    if not owner or owner == 'youtube_user' or owner != session.get('user_identifier') or (session.get('reddit_credentials') or {}).get('username') != owner:
+        return 'Connect Reddit first.', 403
     if not state or state != request.args.get('state'):
         return "State mismatch. CSRF attempt detected.", 400
 
@@ -98,11 +108,7 @@ def oauth2callback():
         'scopes': credentials.scopes
     }
 
-    # Prefer existing user_identifier (from Reddit) if present
-    user_identifier = session.get('user_identifier') 
-    if not user_identifier:
-        user_identifier = 'youtube_user'
-        
+    user_identifier = owner
     session['user_identifier'] = user_identifier
     session['youtube_credentials'] = credentials_dict
 
@@ -133,7 +139,8 @@ def reddit_login():
 @auth_bp.route('/reddit/callback')
 def reddit_callback():
     state = request.args.get('state')
-    if state != session.get('reddit_state'):
+    expected = session.pop('reddit_state', None)
+    if not state or not expected or state != expected:
         return jsonify({'error': 'State mismatch. CSRF attempt detected.'}), 400
 
     code = request.args.get('code')
@@ -162,6 +169,9 @@ def reddit_callback():
         'refresh_token': refresh_token
     }
 
+    if not username or username == 'youtube_user':
+        return 'Unsupported account identity.', 403
+    session.clear()
     # Always use Reddit username as the main identity
     session['reddit_credentials'] = credentials_dict
     session['user_identifier'] = username
@@ -179,19 +189,6 @@ def reddit_callback():
                 """, (username, refresh_token))
                 cursor.fetchone()
 
-                # Optional: move YouTube token from 'youtube_user' to real username
-                cursor.execute("""
-                    UPDATE user_oauth_tokens
-                    SET youtube_token = (
-                        SELECT youtube_token FROM user_oauth_tokens
-                        WHERE user_identifier = 'youtube_user'
-                    )
-                    WHERE user_identifier = %s
-                      AND youtube_token IS NULL
-                      AND EXISTS (
-                          SELECT 1 FROM user_oauth_tokens WHERE user_identifier = 'youtube_user'
-                      );
-                """, (username,))
             conn.commit()
     except Exception as e:
         print(f"Error creating/linking user: {e}")
