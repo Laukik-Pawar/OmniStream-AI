@@ -1,5 +1,3 @@
-version: '3.8'
-
 x-airflow-common: &airflow-common
   build: .
   env_file:
@@ -29,14 +27,14 @@ services:
     build: .
     command: ["gunicorn", "--bind", "0.0.0.0:5000", "--timeout", "600", "app:create_app()"]
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     dns:
       - 8.8.8.8
       - 8.8.4.4
     env_file:
       - .env
     environment:
-      - FLASK_ENV=production
+      - APP_ENV=production
       - HF_HOME=/tmp/huggingface_cache
     volumes:
       - hf_cache:/tmp/huggingface_cache
@@ -46,13 +44,12 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
     volumes:
       - redis_data:/data
     restart: unless-stopped
 
   airflow-postgres:
+    profiles: ["airflow"]
     image: postgres:13
     environment:
       - POSTGRES_USER=airflow
@@ -63,13 +60,15 @@ services:
     restart: unless-stopped
 
   airflow-webserver:
+    profiles: ["airflow"]
     <<: *airflow-common
     command: bash -c "airflow db init && airflow webserver"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     restart: always
 
   airflow-scheduler:
+    profiles: ["airflow"]
     <<: *airflow-common
     command: airflow scheduler
     restart: always
