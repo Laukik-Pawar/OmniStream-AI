@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+client_secret.json
+**/client_secret.json
+venv/
+.venv/
+env/
+**/__pycache__/
+**/*.pyc
+instance/
+*.pickle
+mycred
+personalnotes.txt
