@@ -37,6 +37,7 @@ services:
       - APP_ENV=production
       - HF_HOME=/tmp/huggingface_cache
     volumes:
+      - ./client_secret.json:/app/client_secret.json:ro
       - hf_cache:/tmp/huggingface_cache
     depends_on:
       - redis
