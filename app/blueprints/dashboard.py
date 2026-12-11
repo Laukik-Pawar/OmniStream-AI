@@ -86,11 +86,11 @@ def get_recommendations():
                         image_url,
                         time_block
                     FROM recommendations
-                    WHERE genre ILIKE %s
+                    WHERE user_identifier = %s AND genre ILIKE %s
                     ORDER BY id DESC
                     OFFSET %s LIMIT %s
                     """,
-                    (query_genre, offset, limit)
+                    (session['user_identifier'], query_genre, offset, limit)
                 )
 
                 db_items = cursor.fetchall()
@@ -101,7 +101,7 @@ def get_recommendations():
                 ]
 
         # 2. Use live search if database results are insufficient.
-        if len(results) < limit:
+        if False:  # Live fallback disabled to prevent arbitrary search quota abuse.
 
             needed = limit - len(results)
 
@@ -180,7 +180,7 @@ def ingest_reddit():
 
         return jsonify({
             'success': False,
-            'error': str(e)
+            'error': 'Unable to ingest Reddit history'
         }), 500
 
 
