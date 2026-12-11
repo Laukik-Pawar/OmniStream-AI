@@ -38,36 +38,34 @@ def dashboard():
     else:
         current_block = 'Evening'
 
+    from app.services.unified_history_service import UnifiedHistoryService
+    categorized_data = {k: [] for k in ("Night", "Morning", "Afternoon", "Evening")}
+    try:
+        history = UnifiedHistoryService().fetch_history(
+            user_identifier=user_identifier,
+            reddit_credentials=session["reddit_credentials"],
+            youtube_credentials=session.get("youtube_credentials"),
+            live_limit=50
+        )
+        cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=14)
+        for item in history["interactions"]:
+            timestamp = pd.to_datetime(item.get("timestamp"), utc=True, errors="coerce")
+            if pd.isna(timestamp) or timestamp < cutoff:
+                continue
+            local = timestamp.tz_convert("America/New_York")
+            block = ("Night", "Morning", "Afternoon", "Evening")[local.hour // 6]
+            categorized_data[block].append({
+                "title": item.get("title", ""),
+                "content": item.get("content", ""),
+                "source": item.get("source", ""),
+                "url": item.get("url", ""),
+                "genre": item.get("ml_genre") or item.get("native_genre") or "Uncategorized",
+                "timestamp": local.strftime("%Y-%m-%d %H:%M"),
+                "time_block": block
+            })
+    except Exception:
+        current_app.logger.exception("Live dashboard history unavailable")
     if user_identifier not in {x.strip() for x in os.getenv("VERIFIED_LEGACY_USERS", "").split(",") if x.strip()}:
-        from app.services.unified_history_service import UnifiedHistoryService
-        categorized_data = {k: [] for k in ("Night", "Morning", "Afternoon", "Evening")}
-        try:
-            history = UnifiedHistoryService().fetch_history(
-                user_identifier=user_identifier,
-                reddit_credentials=session["reddit_credentials"],
-                youtube_credentials=session.get("youtube_credentials"),
-                live_limit=50
-            )
-            cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=14)
-            for item in history["interactions"]:
-                if "live" not in item.get("history_origins", []):
-                    continue
-                timestamp = pd.to_datetime(item.get("timestamp"), utc=True, errors="coerce")
-                if pd.isna(timestamp) or timestamp < cutoff:
-                    continue
-                local = timestamp.tz_convert("America/New_York")
-                block = ("Night", "Morning", "Afternoon", "Evening")[local.hour // 6]
-                categorized_data[block].append({
-                    "title": item.get("title", ""),
-                    "content": item.get("content", ""),
-                    "source": item.get("source", ""),
-                    "url": item.get("url", ""),
-                    "genre": item.get("native_genre") or "Uncategorized",
-                    "timestamp": local.strftime("%Y-%m-%d %H:%M"),
-                    "time_block": block
-                })
-        except Exception:
-            current_app.logger.exception("Live dashboard history unavailable")
         return render_template("dashboard.html", data=categorized_data, time_keywords={}, current_block=current_block, ranked_genres=[], recommendations=[], user_identifier=user_identifier)
 
     try:
@@ -92,25 +90,6 @@ def dashboard():
                         'genre': row['genre'],
                         'query': row['query']
                     })
-
-                # 4. Item mappings (filtered by user + last 14 days)
-                cursor.execute("""
-                    SELECT url, source, title, content, timestamp, time_block, ml_genre as genre 
-                    FROM item_mappings 
-                    WHERE user_identifier = %s
-                      AND timestamp >= NOW() - INTERVAL '14 days'
-                    ORDER BY timestamp DESC
-                """, (user_identifier,))
-                item_rows = cursor.fetchall()
-
-                categorized_data = {
-                    'Night': [], 'Morning': [], 'Afternoon': [], 'Evening': []
-                }
-                for item in item_rows:
-                    if item['timestamp']:
-                        item['timestamp'] = item['timestamp'].strftime('%Y-%m-%d %H:%M')
-                    if item['time_block'] in categorized_data:
-                        categorized_data[item['time_block']].append(item)
 
                 # 5. Recommendations for current time block (filtered by user)
                 cursor.execute("""
