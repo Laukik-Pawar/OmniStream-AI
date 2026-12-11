@@ -269,7 +269,7 @@ class UnifiedHistoryService:
                 interactions=raw_reddit,
                 source="reddit",
                 origin="live",
-                timestamp_basis="post_creation_proxy"
+                timestamp_basis="unknown_upvote_time"
             )
 
             source_status["reddit_live"] = (
@@ -350,6 +350,15 @@ class UnifiedHistoryService:
         # --------------------------------------
         # 5. Merge all retrieved interactions
         # --------------------------------------
+
+        # Preserve detection time for live posts already observed by Lambda.
+        reddit_by_id = {item["post_id"]: item for item in database_history
+                        if item.get("source") == "reddit" and item.get("post_id")}
+        for item in reddit_history:
+            stored = reddit_by_id.get(item.get("post_id"))
+            if stored:
+                item["timestamp"] = stored.get("timestamp")
+                item["timestamp_basis"] = stored.get("timestamp_basis")
 
         combined_history = (
             reddit_history
