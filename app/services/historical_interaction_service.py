@@ -297,7 +297,7 @@ class HistoricalInteractionService:
                     account_id = youtube_account_id if source == "youtube" else ""
                     cursor.execute("""
                         SELECT source, title, content, url, timestamp,
-                               time_block, ml_genre, timestamp_basis
+                               time_block, ml_genre, timestamp_basis, platform_item_id, post_created_at
                         FROM verified_interactions
                         WHERE user_identifier = %s AND source = %s AND platform_account_id = %s
                         ORDER BY timestamp DESC NULLS LAST, url
@@ -306,6 +306,10 @@ class HistoricalInteractionService:
                     for row in cursor.fetchall():
                         item = self._normalize_record(row)
                         item["timestamp_basis"] = row.get("timestamp_basis") or "stored_timestamp_proxy"
+                        if source == "reddit":
+                            item["post_id"] = row.get("platform_item_id")
+                            if item["timestamp_basis"] != "first_seen_proxy":
+                                item["timestamp"] = None
                         interactions.append(item)
         return {"interactions": interactions, "summary": self._build_summary(interactions)}
 
@@ -317,6 +321,8 @@ class HistoricalInteractionService:
                     for item in interactions:
                         if item.get("history_origin") != "live" or item.get("source") not in SUPPORTED_SOURCES or not item.get("url"):
                             continue
+                        if item["source"] == "reddit":
+                            continue  # Lambda owns Reddit detection timestamps.
                         if item["source"] == "youtube" and not youtube_account_id:
                             continue
                         account_id = youtube_account_id if item["source"] == "youtube" else ""
