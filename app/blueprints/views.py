@@ -39,7 +39,36 @@ def dashboard():
         current_block = 'Evening'
 
     if user_identifier not in {x.strip() for x in os.getenv("VERIFIED_LEGACY_USERS", "").split(",") if x.strip()}:
-        return render_template("dashboard.html", data={k: [] for k in ("Night", "Morning", "Afternoon", "Evening")}, time_keywords={}, current_block=current_block, ranked_genres=[], recommendations=[], user_identifier=user_identifier)
+        from app.services.unified_history_service import UnifiedHistoryService
+        categorized_data = {k: [] for k in ("Night", "Morning", "Afternoon", "Evening")}
+        try:
+            history = UnifiedHistoryService().fetch_history(
+                user_identifier=user_identifier,
+                reddit_credentials=session["reddit_credentials"],
+                youtube_credentials=session.get("youtube_credentials"),
+                live_limit=50
+            )
+            cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=14)
+            for item in history["interactions"]:
+                if "live" not in item.get("history_origins", []):
+                    continue
+                timestamp = pd.to_datetime(item.get("timestamp"), utc=True, errors="coerce")
+                if pd.isna(timestamp) or timestamp < cutoff:
+                    continue
+                local = timestamp.tz_convert("America/New_York")
+                block = ("Night", "Morning", "Afternoon", "Evening")[local.hour // 6]
+                categorized_data[block].append({
+                    "title": item.get("title", ""),
+                    "content": item.get("content", ""),
+                    "source": item.get("source", ""),
+                    "url": item.get("url", ""),
+                    "genre": item.get("native_genre") or "Uncategorized",
+                    "timestamp": local.strftime("%Y-%m-%d %H:%M"),
+                    "time_block": block
+                })
+        except Exception:
+            current_app.logger.exception("Live dashboard history unavailable")
+        return render_template("dashboard.html", data=categorized_data, time_keywords={}, current_block=current_block, ranked_genres=[], recommendations=[], user_identifier=user_identifier)
 
     try:
         with get_db_connection() as conn:
