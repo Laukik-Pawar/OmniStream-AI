@@ -1,8 +1,9 @@
 import os
 import uuid
+import secrets
 import psycopg2
 from psycopg2.extras import Json
-from flask import Blueprint, session, request, redirect, url_for, jsonify
+from flask import Blueprint, session, request, redirect, url_for, jsonify, current_app
 try:
     from google_auth_oauthlib.flow import Flow
 except ImportError:
@@ -171,7 +172,11 @@ def reddit_callback():
 
     if not username or username == 'youtube_user':
         return 'Unsupported account identity.', 403
+    interface = current_app.session_interface
+    old_sid = session.sid
+    interface.redis.delete(interface.key_prefix + old_sid)
     session.clear()
+    session.sid = secrets.token_urlsafe(32)
     # Always use Reddit username as the main identity
     session['reddit_credentials'] = credentials_dict
     session['user_identifier'] = username
