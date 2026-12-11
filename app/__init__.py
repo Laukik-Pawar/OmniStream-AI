@@ -1,5 +1,5 @@
 import os
-from flask import Flask
+from flask import Flask, session, request, jsonify, redirect, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_session import Session
 from redis import Redis
@@ -26,7 +26,8 @@ def create_app(config_name=None):
     app.config.update(
         SESSION_TYPE="redis",
         SESSION_REDIS=Redis.from_url(os.getenv("REDIS_URL", "redis://redis:6379/0")),
-        SESSION_COOKIE_NAME="omnistream_session_v1",
+        SESSION_COOKIE_NAME="omnistream_session_v2",
+        SESSION_USE_SIGNER=True,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.getenv("ALLOW_INSECURE_OAUTH", "false").lower() != "true",
@@ -47,6 +48,28 @@ def create_app(config_name=None):
     app.register_blueprint(dashboard_bp, url_prefix='/api/dashboard')
     app.register_blueprint(views_bp)
     
+    @app.before_request
+    def protect_private_routes():
+        endpoint = request.endpoint or ""
+        if endpoint not in {"views.dashboard", "views.api_recommendations"} and not endpoint.startswith("dashboard."):
+            return
+        owner = session.get("user_identifier")
+        creds = session.get("reddit_credentials")
+        if not isinstance(owner, str) or not owner or owner.lower() == "youtube_user" or not isinstance(creds, dict) or creds.get("username") != owner:
+            if endpoint == "views.dashboard":
+                return redirect(url_for("auth.reddit_login"))
+            return jsonify({"error": "Not authenticated"}), 401
+        if request.method == "POST" and request.headers.get("Origin") != request.host_url.rstrip("/"):
+            return jsonify({"error": "Invalid origin"}), 403
+
+    @app.after_request
+    def protect_private_responses(response):
+        if request.path != "/health" and not request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, private"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
     @app.route('/health')
     def health_check():
         return {"status": "healthy", "environment": config_name}
