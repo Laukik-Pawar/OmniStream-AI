@@ -238,6 +238,7 @@ class UnifiedHistoryService:
 
         reddit_history = []
         youtube_history = []
+        youtube_account_id = None
         database_history = []
 
         errors = []
@@ -295,11 +296,8 @@ class UnifiedHistoryService:
 
             try:
 
-                raw_youtube = (
-                    YouTubeService.fetch_liked_videos(
-                        youtube_credentials,
-                        limit=live_limit
-                    ) or []
+                youtube_account_id, raw_youtube = YouTubeService.fetch_liked_videos(
+                    youtube_credentials, limit=live_limit, include_account=True
                 )
 
                 youtube_history = (
@@ -336,13 +334,13 @@ class UnifiedHistoryService:
         try:
             historical_service = HistoricalInteractionService()
             historical_result = historical_service.fetch_verified_history(
-                user_identifier, history_limit
+                user_identifier, history_limit, youtube_account_id
             )
             database_history = historical_result["interactions"]
             historical_summary = historical_result["summary"]
             source_status["database"] = historical_summary["status"]
             historical_service.store_verified_history(
-                user_identifier, reddit_history + youtube_history
+                user_identifier, reddit_history + youtube_history, youtube_account_id
             )
         except Exception:
             logger.exception("Trusted history operation failed")
