@@ -13,7 +13,7 @@ def get_db_connection():
 @views_bp.route('/')
 def index():
     """Root page – redirect to dashboard if logged in, otherwise show home."""
-    if session.get('user_identifier') or session.get('youtube_credentials') or session.get('reddit_credentials'):
+    if session.get('user_identifier') and (session.get('reddit_credentials') or {}).get('username') == session.get('user_identifier'):
         return redirect(url_for('views.dashboard'))
     return redirect(url_for('auth.reddit_login'))
 
@@ -146,7 +146,7 @@ def api_recommendations():
                 results = [dict(item) for item in db_items]
 
         # Live fallback if not enough results
-        if len(results) < limit:
+        if False:  # Live fallback disabled to prevent arbitrary search quota abuse.
             needed = limit - len(results)
             live_items = MLService.fetch_paginated_cse(
                 query_genre, 
