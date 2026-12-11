@@ -15,7 +15,7 @@ def index():
     """Root page – redirect to dashboard if logged in, otherwise show home."""
     if session.get('user_identifier') or session.get('youtube_credentials') or session.get('reddit_credentials'):
         return redirect(url_for('views.dashboard'))
-    return render_template('index.html')
+    return redirect(url_for('auth.reddit_login'))
 
 @views_bp.route('/dashboard')
 def dashboard():
