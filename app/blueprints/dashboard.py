@@ -56,6 +56,8 @@ def get_recommendations():
     then uses live Google Custom Search when more results are needed.
     """
 
+    if session.get("user_identifier") not in {x.strip() for x in os.getenv("VERIFIED_LEGACY_USERS", "").split(",") if x.strip()}:
+        return jsonify([])
     query_genre = request.args.get('q', '').strip()
     offset = request.args.get('offset', 0, type=int)
     limit = 4
