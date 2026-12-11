@@ -333,57 +333,21 @@ class UnifiedHistoryService:
 
         historical_summary = {}
 
-        if user_identifier not in {x.strip() for x in os.getenv("VERIFIED_LEGACY_USERS", "").split(",") if x.strip()}:
-            source_status["database"] = "disabled_unverified"
-        else:
-            try:
-
-                historical_service = (
-                    HistoricalInteractionService()
-                )
-
-                historical_result = (
-                    historical_service.fetch_history(
-                        user_identifier=user_identifier,
-                        limit_per_source=history_limit
-                    )
-                )
-
-                database_history = (
-                    historical_result.get(
-                        "interactions", []
-                    ) or []
-                )
-
-                historical_summary = (
-                    historical_result.get(
-                        "summary", {}
-                    )
-                )
-
-                source_status["database"] = (
-                    historical_summary.get(
-                        "status", "unknown"
-                    )
-                )
-
-                if source_status["database"] != "success":
-
-                    errors.append(
-                        "database_history_failed"
-                    )
-
-            except Exception:
-
-                logger.exception(
-                    "Historical data retrieval failed."
-                )
-
-                source_status["database"] = "error"
-
-                errors.append(
-                    "database_history_failed"
-                )
+        try:
+            historical_service = HistoricalInteractionService()
+            historical_result = historical_service.fetch_verified_history(
+                user_identifier, history_limit
+            )
+            database_history = historical_result["interactions"]
+            historical_summary = historical_result["summary"]
+            source_status["database"] = historical_summary["status"]
+            historical_service.store_verified_history(
+                user_identifier, reddit_history + youtube_history
+            )
+        except Exception:
+            logger.exception("Trusted history operation failed")
+            source_status["database"] = "error"
+            errors.append("database_history_failed")
 
         # --------------------------------------
         # 5. Merge all retrieved interactions
