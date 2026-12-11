@@ -38,6 +38,9 @@ def dashboard():
     else:
         current_block = 'Evening'
 
+    if user_identifier not in {x.strip() for x in os.getenv("VERIFIED_LEGACY_USERS", "").split(",") if x.strip()}:
+        return render_template("dashboard.html", data={k: [] for k in ("Night", "Morning", "Afternoon", "Evening")}, time_keywords={}, current_block=current_block, ranked_genres=[], recommendations=[], user_identifier=user_identifier)
+
     try:
         with get_db_connection() as conn:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
@@ -121,6 +124,8 @@ def api_recommendations():
     if not user_identifier:
         return jsonify({'error': 'Not authenticated'}), 401
 
+    if user_identifier not in {x.strip() for x in os.getenv("VERIFIED_LEGACY_USERS", "").split(",") if x.strip()}:
+        return jsonify([])
     query_genre = request.args.get('q', '').strip()
     offset = request.args.get('offset', 0, type=int)
     limit = 4
