@@ -1,3 +1,4 @@
+import os
 
 import logging
 
@@ -332,54 +333,57 @@ class UnifiedHistoryService:
 
         historical_summary = {}
 
-        try:
+        if user_identifier not in {x.strip() for x in os.getenv("VERIFIED_LEGACY_USERS", "").split(",") if x.strip()}:
+            source_status["database"] = "disabled_unverified"
+        else:
+            try:
 
-            historical_service = (
-                HistoricalInteractionService()
-            )
-
-            historical_result = (
-                historical_service.fetch_history(
-                    user_identifier=user_identifier,
-                    limit_per_source=history_limit
+                historical_service = (
+                    HistoricalInteractionService()
                 )
-            )
 
-            database_history = (
-                historical_result.get(
-                    "interactions", []
-                ) or []
-            )
-
-            historical_summary = (
-                historical_result.get(
-                    "summary", {}
+                historical_result = (
+                    historical_service.fetch_history(
+                        user_identifier=user_identifier,
+                        limit_per_source=history_limit
+                    )
                 )
-            )
 
-            source_status["database"] = (
-                historical_summary.get(
-                    "status", "unknown"
+                database_history = (
+                    historical_result.get(
+                        "interactions", []
+                    ) or []
                 )
-            )
 
-            if source_status["database"] != "success":
+                historical_summary = (
+                    historical_result.get(
+                        "summary", {}
+                    )
+                )
+
+                source_status["database"] = (
+                    historical_summary.get(
+                        "status", "unknown"
+                    )
+                )
+
+                if source_status["database"] != "success":
+
+                    errors.append(
+                        "database_history_failed"
+                    )
+
+            except Exception:
+
+                logger.exception(
+                    "Historical data retrieval failed."
+                )
+
+                source_status["database"] = "error"
 
                 errors.append(
                     "database_history_failed"
                 )
-
-        except Exception:
-
-            logger.exception(
-                "Historical data retrieval failed."
-            )
-
-            source_status["database"] = "error"
-
-            errors.append(
-                "database_history_failed"
-            )
 
         # --------------------------------------
         # 5. Merge all retrieved interactions
