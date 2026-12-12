@@ -22,8 +22,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install lightweight test dependencies
-        run: python -m pip install --upgrade pip Flask numpy scipy scikit-learn
-      - name: Compile application modules
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install Flask Flask-Session==0.5.0 redis numpy scipy scikit-learn      - name: Compile application modules
         run: python -m compileall -q app
       - name: Run recommendation tests
         run: python -m unittest discover -s tests -p "test_*.py"
