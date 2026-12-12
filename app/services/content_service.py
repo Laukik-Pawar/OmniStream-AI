@@ -45,6 +45,36 @@ class ContentService:
         key = "omnistream:cse:global:" + now.date().isoformat()
         return client, key, ttl
 
+    def _account_daily_limit(self, global_limit, maximum, day):
+        """Divide budget among connected accounts; rotate remainder by day."""
+        if os.getenv("ENABLE_DYNAMIC_SEARCH_QUOTA", "false").lower() != "true":
+            return maximum
+
+        from contextlib import closing
+        from datetime import date
+        import psycopg2
+
+        if not self.user_identifier:
+            return 0
+        with closing(psycopg2.connect(os.environ["DATABASE_URL"], connect_timeout=3)) as conn:
+            conn.set_session(readonly=True)
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    SELECT DISTINCT user_identifier
+                    FROM user_oauth_tokens
+                    WHERE reddit_token IS NOT NULL
+                      AND lower(user_identifier) <> 'youtube_user'
+                    ORDER BY user_identifier
+                """)
+                accounts = [row[0] for row in cursor.fetchall()]
+        if self.user_identifier not in accounts:
+            return 0
+        count = len(accounts)
+        base, remainder = divmod(global_limit, count)
+        start = (date.fromisoformat(day).toordinal() * max(1, remainder)) % count
+        position = (accounts.index(self.user_identifier) - start) % count
+        return min(maximum, base + int(position < remainder))
+
     def scrape_content(self, search_term, num_results=5, start=1):
         """Return only unique HTTP(S) results; an unavailable search returns []."""
         if not self.service or not isinstance(search_term, str) or not search_term.strip():
@@ -54,6 +84,7 @@ class ContentService:
             client, key, ttl = self._quota()
             limit = max(0, min(90, int(os.getenv("GOOGLE_CSE_DAILY_BUDGET", "90"))))
             user_limit = max(0, min(limit, int(os.getenv("GOOGLE_CSE_PER_USER_DAILY_BUDGET", "20"))))
+            user_limit = self._account_daily_limit(limit, user_limit, key.rsplit(":", 1)[-1])
             account = self.user_identifier or "unattributed"
             user_key = key + ":user:" + hashlib.sha256(account.encode("utf-8")).hexdigest()
             allowed = client.eval("""
