@@ -1000,6 +1000,28 @@ class PersonalizedRecommendationService:
                 ),
             }
 
+            # Persist only dashboard fields, not raw interaction titles or tokens.
+            diagnostics["dashboard_snapshot"] = {
+                key: result[key] for key in (
+                    "live_interaction_count", "historical_interaction_count",
+                    "combined_interaction_count", "unique_interaction_count",
+                    "duplicates_removed", "processed_interaction_count",
+                    "reddit_count", "youtube_count", "preference_summary",
+                    "persistent_interests_enabled", "personalization_mode",
+                    "persistent_profile_count", "stored_interaction_count",
+                    "deduplication_summary", "processing_summary",
+                    "filtering_summary", "context_summary", "diversity_summary"
+                ) if key in result
+            }
+            diagnostics["dashboard_snapshot"]["queries"] = [
+                {"query": q.get("query", "")} for q in result["queries"]
+            ]
+            diagnostics["dashboard_snapshot"]["history_summary"] = {"status": history_status}
+            diagnostics["dashboard_snapshot"]["retrieval_summary"] = {
+                key: value for key, value in result["retrieval_summary"].items()
+                if key != "searches"
+            }
+
             # ----------------------------------
             # Atomically publish recommendations
             # ----------------------------------
