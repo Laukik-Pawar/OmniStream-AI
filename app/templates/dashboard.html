@@ -1098,6 +1098,7 @@
     }
     async function api(path, options = {}) {
         const response = await fetch(base + path, {credentials: 'same-origin', cache: 'no-store', ...options});
+        if (response.status === 429) throw new Error('Request limit reached. Please wait at least 30 seconds before refreshing again.');
         if (!(response.headers.get('content-type') || '').includes('application/json')) throw new Error('Unexpected server response. Check your login and server logs.');
         const data = await response.json();
         return {response, data};
@@ -1151,18 +1152,16 @@
         setStatus('Checking recommendation storage configuration…');
         const probe = await api('/feed?limit=1');
         let data;
-        if (probe.response.status === 403 && probe.data.error === 'Recommendation storage is disabled.') {
-            setStatus('Storage disabled. Generating a stateless preview…');
-            data = requireSuccess(await api(previewPath, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}));
+        const options = {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'};
+        const storageDisabled = probe.response.status === 403 && probe.data.error === 'Recommendation storage is disabled.';
+        if (!storageDisabled) requireSuccess(probe);
+        if (storageDisabled || !probe.data.manual_generation_enabled) {
+            setStatus('Generating a preview; saved generation is not enabled for this account.');
+            data = requireSuccess(await api(previewPath, options));
         } else {
-            requireSuccess(probe);
             setStatus('Generating and storing personalized recommendations…');
-            const generated = await api('/generate', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
-            if (generated.response.status === 403 && generated.data.error === 'Recommendation storage is disabled.') {
-                setStatus('Generating a preview; saved generation is not enabled for this account.');
-                data = requireSuccess(await api(previewPath, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}));
-            } else data = requireSuccess(generated);
-            if (data.run_id && !data.recommendations_published) { setStatus('No new feed published. Previous saved feed retained.'); return; }
+            data = requireSuccess(await api('/generate', options));
+            if (!data.recommendations_published) { setStatus('No new feed published. Previous saved feed retained.'); return; }
         }
         results.replaceChildren();
         render(data);
