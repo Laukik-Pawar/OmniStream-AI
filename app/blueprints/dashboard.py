@@ -242,8 +242,10 @@ def experimental_storage_allowed(user_identifier):
 
     return bool(
         enabled
-        and allowed_user
-        and user_identifier == allowed_user
+        and user_identifier
+        and user_identifier.lower() != "youtube_user"
+        and (user_identifier == allowed_user or
+             os.getenv("ENABLE_MULTI_USER_RECOMMENDATION_STORAGE", "false").lower() == "true")
     )
 
 
