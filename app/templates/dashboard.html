@@ -89,7 +89,7 @@
 
             <li class="nav-item" role="presentation">
 
-                <button class="nav-link active" id="temporal-tab" data-bs-toggle="pill" data-bs-target="#temporal-view" type="button" role="tab">
+                <button class="nav-link" id="temporal-tab" data-bs-toggle="pill" data-bs-target="#temporal-view" type="button" role="tab">
 
                     Temporal View (last 14 days)
 
@@ -111,7 +111,7 @@
 
                 <button class="nav-link" id="recommendations-tab" data-bs-toggle="pill" data-bs-target="#recommendations-view" type="button" role="tab">
 
-                    Recommendations(15 feeds of Reddit and 10 for YT)
+                    Legacy Recommendations
 
                 </button>
 
@@ -119,15 +119,15 @@
 
 <li class="nav-item" role="presentation">
     <button
-        class="nav-link"
+        class="nav-link active"
         id="experimental-tab"
         data-bs-toggle="pill"
         data-bs-target="#experimental-view"
         type="button"
         role="tab"
         aria-controls="experimental-view"
-        aria-selected="false">
-        Experimental Feed
+        aria-selected="true">
+        For You
     </button>
 </li>
 
@@ -137,7 +137,7 @@
 
             <!-- TAB 1: Temporal View (By Time of Day) -->
 
-            <div class="tab-pane fade show active" id="temporal-view" role="tabpanel">
+            <div class="tab-pane fade" id="temporal-view" role="tabpanel">
 
                 {% for time_block, items in data.items() %}
 
@@ -380,14 +380,14 @@
             </div>
             
 <!-- TAB 4: Experimental Feed -->
-<div class="tab-pane fade" id="experimental-view" role="tabpanel" aria-labelledby="experimental-tab">
+<div class="tab-pane fade show active" id="experimental-view" role="tabpanel" aria-labelledby="experimental-tab">
     <div class="border-bottom pb-3 mb-4">
         <h4 class="text-primary">Your Personalized Feed</h4>
         <p class="text-muted">Discover content based on your live Reddit and YouTube interests and verified stored interaction history.</p>
-        <button type="button" id="generate-experimental-queries" class="btn btn-primary">Generate Personalized Feed</button>
+        <button type="button" id="generate-experimental-queries" class="btn btn-primary">Refresh Recommendations</button>
         <button type="button" id="load-saved-feed" class="btn btn-outline-primary">Load Saved Feed</button>
         <button type="button" id="load-feed-history" class="btn btn-outline-secondary">Generation History</button>
-        <div id="experimental-query-status" class="mt-3 text-muted" role="status" aria-live="polite">Ready to generate your feed.</div>
+        <div id="experimental-query-status" class="mt-3 text-muted" role="status" aria-live="polite">Loading your personalized feed…</div>
     </div>
     <div id="experimental-run-history"></div>
     <div id="experimental-query-results"></div>
@@ -448,7 +448,7 @@
 
     if (dataByTime && Object.keys(dataByTime).length > 0) {
 
-        const timeBlocks = ['night', 'morning', 'afternoon', 'evening'];
+        const timeBlocks = ['Night', 'Morning', 'Afternoon', 'Evening'];
 
         const palette = [
 
@@ -1113,7 +1113,7 @@
         finally { for (const control of [button, loadButton, historyButton]) control.disabled = false; }
     }
     function showSaved(data) {
-        if (data.status === 'no_feed') { setStatus('No saved feed yet. Generate a personalized feed first.'); return; }
+        if (data.status === 'no_feed') { setStatus('No saved feed yet. Scheduled accounts receive updates automatically.'); return; }
         const run = data.run || {};
         results.replaceChildren();
         const panel = element('section', 'card shadow-sm p-3 mb-4');
@@ -1153,12 +1153,16 @@
         let data;
         if (probe.response.status === 403 && probe.data.error === 'Recommendation storage is disabled.') {
             setStatus('Storage disabled. Generating a stateless preview…');
-            data = requireSuccess(await api(previewPath));
+            data = requireSuccess(await api(previewPath, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}));
         } else {
             requireSuccess(probe);
             setStatus('Generating and storing personalized recommendations…');
-            data = requireSuccess(await api('/generate', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}));
-            if (!data.recommendations_published) { setStatus('No new feed published. Previous saved feed retained.'); return; }
+            const generated = await api('/generate', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+            if (generated.response.status === 403 && generated.data.error === 'Recommendation storage is disabled.') {
+                setStatus('Generating a preview; saved generation is not enabled for this account.');
+                data = requireSuccess(await api(previewPath, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}));
+            } else data = requireSuccess(generated);
+            if (data.run_id && !data.recommendations_published) { setStatus('No new feed published. Previous saved feed retained.'); return; }
         }
         results.replaceChildren();
         render(data);
