@@ -1215,6 +1215,32 @@
 </section>
 <p><a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Manage Google authorization</a> · <a href="https://www.reddit.com/prefs/apps" target="_blank" rel="noopener noreferrer">Manage Reddit authorization</a></p>
 <p>Revoking access does not automatically delete stored records. To request deletion or stop scheduled processing, contact <a href="mailto:laukik4403@gmail.com?subject=OmniStream%20AI%20data%20deletion%20request">support</a> from your own email account and identify your Reddit username. Never send passwords or tokens.</p>
+<section class="border border-danger rounded p-3 mb-3">
+<h3 class="h6 text-danger">Delete account</h3>
+<p class="small">Permanently remove stored account data and stop background processing. This does not delete your Reddit or Google account. Revoke external access using the links above.</p>
+<button type="button" id="deleteAccountButton" class="btn btn-outline-danger">Delete my account</button>
+<p id="deleteAccountStatus" role="status" class="small mt-2"></p>
+</section>
+<script>
+document.getElementById('deleteAccountButton').addEventListener('click', async function () {
+    if (prompt('This permanently deletes your OmniStream account data. Type DELETE to confirm.') !== 'DELETE') return;
+    this.disabled = true;
+    const status = document.getElementById('deleteAccountStatus');
+    try {
+        const response = await fetch({{ url_for('dashboard.delete_account') | tojson }}, {
+            method: 'POST', credentials: 'same-origin',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({confirmation: 'DELETE'})
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'Deletion unavailable');
+        window.location.assign({{ url_for('views.index') | tojson }});
+    } catch (error) {
+        status.textContent = 'Deletion not confirmed. Please contact support or retry.';
+        this.disabled = false;
+    }
+});
+</script>
 <p><a href="{{ url_for('views.privacy') }}">Privacy Policy</a> · <a href="{{ url_for('views.terms') }}">Terms of Service</a></p>
 </div><div class="modal-footer"><form method="post" action="{{ url_for('auth.logout') }}"><button type="submit" class="btn btn-outline-danger">Log out</button></form></div>
 </div></div></div>
