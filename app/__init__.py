@@ -55,7 +55,7 @@ def create_app(config_name=None):
     @app.before_request
     def protect_private_routes():
         endpoint = request.endpoint or ""
-        if session.get("user_identifier") and endpoint != "auth.logout" and os.getenv("ENABLE_ACCOUNT_DELETION", "false").lower() == "true":
+        if session.get("user_identifier") and endpoint != "auth.logout":
             import psycopg2
             from contextlib import closing
             try:
