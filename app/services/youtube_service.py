@@ -15,7 +15,7 @@ YOUTUBE_CATEGORY_MAP = {
 
 class YouTubeService:
     @staticmethod
-    def fetch_liked_videos(session_credentials, limit=25):
+    def fetch_liked_videos(session_credentials, limit=25, include_account=False):
         """Fetches the user's liked videos and their official YouTube categories."""
         content_items = []
         try:
@@ -33,7 +33,7 @@ class YouTubeService:
 
             # 1. Fetch the user's channel details to find the exact ID of their "Likes" playlist
             channel_request = youtube.channels().list(
-                part="contentDetails",
+                part="id,contentDetails",
                 mine=True
             )
             channel_response = channel_request.execute()
@@ -41,6 +41,12 @@ class YouTubeService:
             if not channel_response.get("items"):
                 raise ValueError("Could not locate YouTube channel for authenticated user.")
                 
+            if len(channel_response["items"]) != 1:
+                raise ValueError("Ambiguous authenticated YouTube channel")
+            account_id = channel_response["items"][0]["id"]
+            expected_channel = session_credentials.get("channel_id")
+            if expected_channel and account_id != expected_channel:
+                raise PermissionError("YouTube channel identity mismatch")
             likes_playlist_id = channel_response["items"][0]["contentDetails"]["relatedPlaylists"]["likes"]
 
             # 2. Fetch the items from the "Likes" playlist
@@ -53,7 +59,7 @@ class YouTubeService:
             
             playlist_items = playlist_response.get('items', [])
             if not playlist_items:
-                return []
+                return (account_id, []) if include_account else []
 
             # 3. We must fetch the actual Video objects to get the categoryId
             video_ids = [item['snippet']['resourceId']['videoId'] for item in playlist_items]
@@ -89,10 +95,10 @@ class YouTubeService:
                 })
 
         except Exception as e:
-            logger.error(f"Error fetching YouTube history: {e}")
+            logger.warning("YouTube history retrieval failed: %s", type(e).__name__)
             raise
             
-        return content_items
+        return (account_id, content_items) if include_account else content_items
 
 # The commented-out code blocks at the bottom of your file can remain commented out.
     

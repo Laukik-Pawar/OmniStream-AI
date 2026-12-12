@@ -282,3 +282,65 @@ class HistoricalInteractionService:
                 "interactions": [],
                 "summary": summary
             }
+
+
+    def fetch_verified_history(self, user_identifier, limit_per_source=100, youtube_account_id=None):
+        self._validate_user_identifier(user_identifier)
+        limit = max(1, min(int(limit_per_source), 250))
+        interactions = []
+        with closing(self._get_connection()) as conn:
+            conn.set_session(readonly=True)
+            with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                for source in SUPPORTED_SOURCES:
+                    if source == "youtube" and not youtube_account_id:
+                        continue
+                    account_id = youtube_account_id if source == "youtube" else ""
+                    cursor.execute("""
+                        SELECT source, title, content, url, timestamp,
+                               time_block, ml_genre, timestamp_basis, platform_item_id, post_created_at
+                        FROM verified_interactions
+                        WHERE user_identifier = %s AND source = %s AND platform_account_id = %s
+                        ORDER BY timestamp DESC NULLS LAST, url
+                        LIMIT %s
+                    """, (user_identifier, source, account_id, limit))
+                    for row in cursor.fetchall():
+                        item = self._normalize_record(row)
+                        item["timestamp_basis"] = row.get("timestamp_basis") or "stored_timestamp_proxy"
+                        if source == "reddit":
+                            item["post_id"] = row.get("platform_item_id")
+                            if item["timestamp_basis"] != "first_seen_proxy":
+                                item["timestamp"] = None
+                        interactions.append(item)
+        return {"interactions": interactions, "summary": self._build_summary(interactions)}
+
+    def store_verified_history(self, user_identifier, interactions, youtube_account_id=None):
+        self._validate_user_identifier(user_identifier)
+        with closing(self._get_connection()) as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    for item in interactions:
+                        if item.get("history_origin") != "live" or item.get("source") not in SUPPORTED_SOURCES or not item.get("url"):
+                            continue
+                        if item["source"] == "reddit":
+                            continue  # Lambda owns Reddit detection timestamps.
+                        if item["source"] == "youtube" and not youtube_account_id:
+                            continue
+                        account_id = youtube_account_id if item["source"] == "youtube" else ""
+                        timestamp = item.get("timestamp")
+                        if isinstance(timestamp, str):
+                            try:
+                                timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                            except ValueError:
+                                timestamp = None
+                        timestamp = self._normalize_timestamp(timestamp)
+                        cursor.execute("""
+                            INSERT INTO verified_interactions
+                            (user_identifier, source, platform_account_id, url, title, content, timestamp, timestamp_basis, ml_genre)
+                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                            ON CONFLICT (user_identifier, source, platform_account_id, url) DO UPDATE SET
+                                title = EXCLUDED.title, content = EXCLUDED.content,
+                                timestamp = COALESCE(EXCLUDED.timestamp, verified_interactions.timestamp),
+                                timestamp_basis = COALESCE(EXCLUDED.timestamp_basis, verified_interactions.timestamp_basis),
+                                ml_genre = COALESCE(EXCLUDED.ml_genre, verified_interactions.ml_genre),
+                                verified_at = NOW()
+                        """, (user_identifier, item["source"], account_id, item["url"], item.get("title"), item.get("content"), timestamp, item.get("timestamp_basis"), item.get("native_genre")))

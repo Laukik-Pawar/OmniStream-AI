@@ -56,6 +56,8 @@ def get_recommendations():
     then uses live Google Custom Search when more results are needed.
     """
 
+    if session.get("user_identifier") not in {x.strip() for x in os.getenv("VERIFIED_LEGACY_USERS", "").split(",") if x.strip()}:
+        return jsonify([])
     query_genre = request.args.get('q', '').strip()
     offset = request.args.get('offset', 0, type=int)
     limit = 4
@@ -86,11 +88,11 @@ def get_recommendations():
                         image_url,
                         time_block
                     FROM recommendations
-                    WHERE genre ILIKE %s
+                    WHERE user_identifier = %s AND genre ILIKE %s
                     ORDER BY id DESC
                     OFFSET %s LIMIT %s
                     """,
-                    (query_genre, offset, limit)
+                    (session['user_identifier'], query_genre, offset, limit)
                 )
 
                 db_items = cursor.fetchall()
@@ -101,7 +103,7 @@ def get_recommendations():
                 ]
 
         # 2. Use live search if database results are insufficient.
-        if len(results) < limit:
+        if False:  # Live fallback disabled to prevent arbitrary search quota abuse.
 
             needed = limit - len(results)
 
@@ -180,7 +182,7 @@ def ingest_reddit():
 
         return jsonify({
             'success': False,
-            'error': str(e)
+            'error': 'Unable to ingest Reddit history'
         }), 500
 
 
@@ -240,8 +242,10 @@ def experimental_storage_allowed(user_identifier):
 
     return bool(
         enabled
-        and allowed_user
-        and user_identifier == allowed_user
+        and user_identifier
+        and user_identifier.lower() != "youtube_user"
+        and (user_identifier == allowed_user or
+             os.getenv("ENABLE_MULTI_USER_RECOMMENDATION_STORAGE", "false").lower() == "true")
     )
 
 
@@ -262,13 +266,15 @@ def experimental_response(payload, status=200):
 
 @dashboard_bp.route(
     "/experimental/queries",
-    methods=["GET"]
+    methods=["POST"]
 )
 def experimental_queries():
 
     try:
 
         identity = get_experimental_identity()
+        if not request.is_json:
+            return experimental_response({"success": False, "error": "JSON required."}, 400)
 
         service = PersonalizedRecommendationService()
 
@@ -423,9 +429,7 @@ def experimental_feed():
 
         user_identifier = identity["user_identifier"]
 
-        if not experimental_storage_allowed(
-            user_identifier
-        ):
+        if os.getenv("ENABLE_RECOMMENDATION_STORAGE", "false").lower() != "true":
 
             return experimental_response({
                 "success": False,
@@ -450,6 +454,7 @@ def experimental_feed():
 
         return experimental_response({
             "success": True,
+            "manual_generation_enabled": experimental_storage_allowed(user_identifier),
             **result
         })
 
@@ -488,9 +493,7 @@ def experimental_runs():
 
         user_identifier = identity["user_identifier"]
 
-        if not experimental_storage_allowed(
-            user_identifier
-        ):
+        if os.getenv("ENABLE_RECOMMENDATION_STORAGE", "false").lower() != "true":
 
             return experimental_response({
                 "success": False,
@@ -530,3 +533,128 @@ def experimental_runs():
             "success": False,
             "error": "Unable to retrieve recommendation history."
         }, 500)
+
+
+@dashboard_bp.route("/experimental/schedule-preference", methods=["GET", "POST"])
+def experimental_schedule_preference():
+    from contextlib import closing
+
+    try:
+        user = get_experimental_identity()["user_identifier"]
+        if request.method == "POST":
+            if request.headers.get("Origin") != request.host_url.rstrip("/") or not request.is_json:
+                return experimental_response({"success": False, "error": "Invalid request."}, 403)
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or type(payload.get("enabled")) is not bool:
+                return experimental_response({"success": False, "error": "Boolean enabled required."}, 400)
+        with closing(get_db_connection()) as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    if request.method == "POST":
+                        cursor.execute("""
+                            INSERT INTO recommendation_schedule_preferences
+                                (user_identifier, enabled, consented_at, updated_at)
+                            VALUES (%s, %s, CASE WHEN %s THEN NOW() ELSE NULL END, NOW())
+                            ON CONFLICT (user_identifier) DO UPDATE SET
+                                enabled = EXCLUDED.enabled,
+                                consented_at = EXCLUDED.consented_at,
+                                updated_at = NOW()
+                        """, (user, payload["enabled"], payload["enabled"]))
+                    cursor.execute("""
+                        SELECT enabled FROM recommendation_schedule_preferences
+                        WHERE user_identifier = %s
+                    """, (user,))
+                    row = cursor.fetchone()
+        return experimental_response({
+            "success": True,
+            "enabled": bool(row and row[0]),
+            "database_enrollment_active": os.getenv(
+                "ENABLE_DATABASE_SCHEDULED_ENROLLMENT", "false"
+            ).lower() == "true"
+        })
+    except PermissionError:
+        return experimental_response({"success": False, "error": "Connect Reddit again."}, 401)
+    except Exception as exc:
+        logging.warning("Schedule preference request failed: %s", type(exc).__name__)
+        return experimental_response({"success": False, "error": "Unable to access scheduling preference."}, 500)
+
+
+@dashboard_bp.route("/account/delete", methods=["POST"])
+def delete_account():
+    from contextlib import closing
+    from flask import current_app
+    if os.getenv("ENABLE_ACCOUNT_DELETION", "false").lower() != "true":
+        return experimental_response({"success": False, "error": "Deletion unavailable"}, 503)
+    user = get_experimental_identity()["user_identifier"]
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("confirmation") != "DELETE":
+        return experimental_response({"success": False, "error": "Confirmation required"}, 400)
+    try:
+        with closing(get_db_connection()) as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '5s'")
+                    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("account-delete:" + user.lower(),))
+                    cursor.execute("""
+                        INSERT INTO account_deletion_requests (user_identifier, status)
+                        VALUES (%s, 'processing')
+                        ON CONFLICT (user_identifier) DO UPDATE SET status = 'processing'
+                    """, (user,))
+                    cursor.execute("SELECT reddit_token, youtube_token FROM user_oauth_tokens WHERE lower(user_identifier)=lower(%s)", (user,))
+                    tokens = cursor.fetchall()
+                    cursor.execute("SELECT reddit_refresh_token FROM users WHERE lower(reddit_username)=lower(%s)", (user,))
+                    legacy = cursor.fetchall()
+                    for table in (
+                        "interest_profile_interactions", "personalized_recommendations",
+                        "processed_interactions", "user_interest_profiles",
+                        "recommendation_runs", "item_mappings", "recommendations",
+                        "temporal_clusters", "verified_interactions", "interaction_sync_state",
+                        "recommendation_schedule_preferences", "user_oauth_tokens"
+                    ):
+                        cursor.execute("DELETE FROM " + table + " WHERE lower(user_identifier) = lower(%s)", (user,))
+                    cursor.execute("DELETE FROM reddit_interactions WHERE user_id IN (SELECT id FROM users WHERE lower(reddit_username) = lower(%s))", (user,))
+                    cursor.execute("DELETE FROM users WHERE lower(reddit_username) = lower(%s)", (user,))
+                    cursor.execute("UPDATE account_deletion_requests SET status='completed', completed_at=NOW() WHERE user_identifier=%s", (user,))
+    except Exception:
+        current_app.logger.warning("Account deletion transaction failed")
+        return experimental_response({"success": False, "error": "Deletion could not complete. Retry or contact support."}, 503)
+    # Revoke after the local transaction commits; provider failures cannot
+    # undo local deletion. Never persist tokens for retries.
+    import requests
+    reddit_tokens = set()
+    for token in [row[0] for row in tokens] + [session.get("reddit_credentials")]:
+        if isinstance(token, dict) and isinstance(token.get("refresh_token"), str):
+            reddit_tokens.add(token["refresh_token"])
+    for row in legacy:
+        if isinstance(row[0], str) and row[0]:
+            reddit_tokens.add(row[0])
+    google_tokens = set()
+    for token in [row[1] for row in tokens] + [session.get("youtube_credentials")]:
+        if isinstance(token, dict):
+            value = token.get("refresh_token") or token.get("token")
+            if isinstance(value, str) and value:
+                google_tokens.add(value)
+    session.clear()
+    revocation = {"reddit": "not_connected", "google": "not_connected"}
+    for provider, values in (("reddit", reddit_tokens), ("google", google_tokens)):
+        if not values:
+            continue
+        revocation[provider] = "requested"
+        for value in values:
+            try:
+                if provider == "reddit":
+                    response = requests.post(
+                        "https://www.reddit.com/api/v1/revoke_token",
+                        auth=(os.environ["REDDIT_CLIENT_ID"], os.environ["REDDIT_CLIENT_SECRET"]),
+                        data={"token": value, "token_type_hint": "refresh_token"},
+                        headers={"User-Agent": "web:omnistream-ai:v1.0"},
+                        timeout=5, allow_redirects=False)
+                else:
+                    response = requests.post(
+                        "https://oauth2.googleapis.com/revoke",
+                        data={"token": value}, timeout=5, allow_redirects=False)
+                if not 200 <= response.status_code < 300:
+                    revocation[provider] = "manual_action_required"
+            except Exception:
+                revocation[provider] = "manual_action_required"
+    return experimental_response({"success": True, "revocation": revocation})

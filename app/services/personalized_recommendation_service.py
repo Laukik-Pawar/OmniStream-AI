@@ -437,7 +437,8 @@ class PersonalizedRecommendationService:
 
             retrieval_results = retrieve_candidates(
                 queries,
-                results_per_query=results_per_query
+                results_per_query=results_per_query,
+                user_identifier=user_identifier
             )
 
             candidates = retrieval_results["candidates"]
@@ -778,8 +779,8 @@ class PersonalizedRecommendationService:
 
         if (
             not storage_enabled
-            or not allowed_user
-            or user_identifier != allowed_user
+            or (trigger_type != "scheduled" and user_identifier != allowed_user
+                and os.getenv("ENABLE_MULTI_USER_RECOMMENDATION_STORAGE", "false").lower() != "true")
         ):
 
             return {
@@ -844,11 +845,7 @@ class PersonalizedRecommendationService:
                 "reddit_credentials"
             ]
 
-            # Live YouTube access remains disabled
-            # for scheduled execution until account
-            # linking and ownership are corrected.
-
-            youtube_credentials = None
+            youtube_credentials = verified_credentials["youtube_credentials"]
 
         # --------------------------------------
         # Initialize recommendation storage
@@ -935,7 +932,7 @@ class PersonalizedRecommendationService:
 
             if (
                 history_status != "success"
-                or retrieval_status != "success"
+                or retrieval_status not in {"success", "completed"}
                 or persistence_status in (
                     "error",
                     "partial_success",
@@ -999,6 +996,28 @@ class PersonalizedRecommendationService:
                     "query_evaluation",
                     {}
                 ),
+            }
+
+            # Persist only dashboard fields, not raw interaction titles or tokens.
+            diagnostics["dashboard_snapshot"] = {
+                key: result[key] for key in (
+                    "live_interaction_count", "historical_interaction_count",
+                    "combined_interaction_count", "unique_interaction_count",
+                    "duplicates_removed", "processed_interaction_count",
+                    "reddit_count", "youtube_count", "preference_summary",
+                    "persistent_interests_enabled", "personalization_mode",
+                    "persistent_profile_count", "stored_interaction_count",
+                    "deduplication_summary", "processing_summary",
+                    "filtering_summary", "context_summary", "diversity_summary"
+                ) if key in result
+            }
+            diagnostics["dashboard_snapshot"]["queries"] = [
+                {"query": q.get("query", "")} for q in result["queries"]
+            ]
+            diagnostics["dashboard_snapshot"]["history_summary"] = {"status": history_status}
+            diagnostics["dashboard_snapshot"]["retrieval_summary"] = {
+                key: value for key, value in result["retrieval_summary"].items()
+                if key != "searches"
             }
 
             # ----------------------------------

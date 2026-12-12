@@ -7,13 +7,13 @@ from app.services.content_service import ContentService
 logger = logging.getLogger(__name__)
 
 
-def retrieve_candidates(queries, results_per_query=10):
+def retrieve_candidates(queries, results_per_query=10, user_identifier=None):
     """
     Retrieve candidate recommendations using
     personalized search queries.
     """
 
-    content_service = ContentService()
+    content_service = ContentService(user_identifier=user_identifier)
 
     candidates = []
     search_summary = []

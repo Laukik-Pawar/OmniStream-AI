@@ -27,6 +27,35 @@ class ScheduledCredentialService:
     # ==========================================
 
     @staticmethod
+    def authorized_users():
+        if os.getenv("ENABLE_DATABASE_SCHEDULED_ENROLLMENT", "false").lower() == "true":
+            with closing(psycopg2.connect(os.environ["DATABASE_URL"])) as conn:
+                conn.set_session(readonly=True)
+                with conn.cursor() as cursor:
+                    cursor.execute("""
+                        SELECT p.user_identifier
+                        FROM recommendation_schedule_preferences p
+                        JOIN user_oauth_tokens t
+                          ON t.user_identifier = p.user_identifier
+                        WHERE p.enabled = TRUE
+                          AND t.reddit_token IS NOT NULL
+                          AND lower(p.user_identifier) <> 'youtube_user'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM account_deletion_requests d
+                              WHERE d.user_identifier = p.user_identifier
+                          )
+                        ORDER BY p.user_identifier
+                    """)
+                    return [row[0] for row in cursor.fetchall()]
+        configured = os.getenv("SCHEDULED_RECOMMENDATION_USERS", "").strip()
+        if not configured:
+            configured = os.getenv("PERSISTENT_INTEREST_TEST_USER", "")
+        return list(dict.fromkeys(
+            name.strip() for name in configured.split(",")
+            if name.strip() and name.strip().lower() != "youtube_user"
+        ))
+
+    @staticmethod
     def validate_configuration(user_identifier):
 
         scheduler_enabled = (
@@ -72,8 +101,7 @@ class ScheduledCredentialService:
 
         if (
             not isinstance(user_identifier, str)
-            or not allowed_user
-            or user_identifier != allowed_user
+            or user_identifier not in ScheduledCredentialService.authorized_users()
             or user_identifier.lower() == "youtube_user"
         ):
             raise PermissionError(
@@ -107,9 +135,14 @@ class ScheduledCredentialService:
                     """
                     SELECT
                         user_identifier,
-                        reddit_token
+                        reddit_token,
+                        youtube_token
                     FROM user_oauth_tokens
                     WHERE user_identifier = %s
+                    AND NOT EXISTS (
+                        SELECT 1 FROM account_deletion_requests d
+                        WHERE d.user_identifier = user_oauth_tokens.user_identifier
+                    )
                     LIMIT 1
                     """,
                     (user_identifier,)
@@ -241,9 +274,30 @@ class ScheduledCredentialService:
             user_identifier=user_identifier
         )
 
-        # YouTube credentials are intentionally excluded
-        # until account linking is corrected.
         youtube_credentials = None
+        if os.getenv("ENABLE_SCHEDULED_YOUTUBE", "false").lower() == "true":
+            token = row.get("youtube_token")
+            if isinstance(token, dict) and all(
+                isinstance(token.get(key), str) and token[key].strip()
+                for key in ("channel_id", "refresh_token", "client_id", "client_secret")
+            ) and token.get("token_uri") == "https://oauth2.googleapis.com/token":
+                from google.oauth2.credentials import Credentials
+                from google.auth.transport.requests import Request
+                try:
+                    creds = Credentials(
+                        token=None,
+                        refresh_token=token["refresh_token"],
+                        token_uri=token["token_uri"],
+                        client_id=token["client_id"],
+                        client_secret=token["client_secret"],
+                        scopes=["https://www.googleapis.com/auth/youtube.readonly"]
+                    )
+                    creds.refresh(Request())
+                    youtube_credentials = dict(token, token=creds.token)
+                except Exception:
+                    logger.warning("Scheduled YouTube refresh failed; continuing with Reddit")
+            else:
+                logger.info("Scheduled YouTube requires verified channel linking")
 
         logger.info(
             "Scheduled Reddit credential verification completed"

@@ -1,15 +1,20 @@
 import os
 import uuid
+import secrets
 import psycopg2
 from psycopg2.extras import Json
-from flask import Blueprint, session, request, redirect, url_for, jsonify
+from flask import Blueprint, session, request, redirect, url_for, jsonify, current_app
 try:
     from google_auth_oauthlib.flow import Flow
 except ImportError:
     Flow = None
 import praw
+from googleapiclient.discovery import build
 
-os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
+if os.getenv('ALLOW_INSECURE_OAUTH', 'false').lower() == 'true':
+    os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
+else:
+    os.environ.pop('OAUTHLIB_INSECURE_TRANSPORT', None)
 auth_bp = Blueprint('auth', __name__)
 
 # --- CONFIGURATION ---
@@ -51,12 +56,16 @@ def save_credentials_to_db(user_identifier: str, platform: str, credentials_dict
                     """, (Json(credentials_dict), user_identifier))
             conn.commit()
     except Exception as e:
-        print(f"Database error saving {platform} token for {user_identifier}: {e}")
+        current_app.logger.warning("OAuth credential persistence failed")
+        raise
 
 
 # --- YOUTUBE ROUTES ---
 @auth_bp.route('/youtube/login')
 def youtube_login():
+    owner = session.get('user_identifier')
+    if not owner or owner == 'youtube_user' or (session.get('reddit_credentials') or {}).get('username') != owner:
+        return redirect(url_for('auth.reddit_login'))
     if Flow is None:
         return "google-auth-oauthlib is not installed", 500
 
@@ -71,12 +80,16 @@ def youtube_login():
         prompt='consent'               # forces refresh_token
     )
     session['state'] = state
+    session['youtube_oauth_owner'] = owner
     return redirect(authorization_url)
 
 
 @auth_bp.route('/oauth2callback')
 def oauth2callback():
-    state = session.get('state')
+    state = session.pop('state', None)
+    owner = session.pop('youtube_oauth_owner', None)
+    if not owner or owner == 'youtube_user' or owner != session.get('user_identifier') or (session.get('reddit_credentials') or {}).get('username') != owner:
+        return 'Connect Reddit first.', 403
     if not state or state != request.args.get('state'):
         return "State mismatch. CSRF attempt detected.", 400
 
@@ -98,15 +111,25 @@ def oauth2callback():
         'scopes': credentials.scopes
     }
 
-    # Prefer existing user_identifier (from Reddit) if present
-    user_identifier = session.get('user_identifier') 
-    if not user_identifier:
-        user_identifier = 'youtube_user'
-        
+    try:
+        youtube = build('youtube', 'v3', credentials=credentials, cache_discovery=False)
+        channels = youtube.channels().list(part='id', mine=True).execute().get('items', [])
+        if len(channels) != 1 or not channels[0].get('id'):
+            return 'Unable to verify a unique YouTube channel.', 400
+        if not credentials.refresh_token:
+            return 'Reconnect YouTube to grant offline access.', 400
+        credentials_dict['channel_id'] = channels[0]['id']
+    except Exception:
+        current_app.logger.warning('YouTube channel verification failed')
+        return 'Unable to verify YouTube account. Please reconnect.', 502
+
+    user_identifier = owner
+    try:
+        save_credentials_to_db(user_identifier, 'youtube', credentials_dict)
+    except Exception:
+        return 'Unable to save YouTube connection. Please retry.', 503
     session['user_identifier'] = user_identifier
     session['youtube_credentials'] = credentials_dict
-
-    save_credentials_to_db(user_identifier, 'youtube', credentials_dict)
 
     return redirect(url_for('views.dashboard'))
 
@@ -133,7 +156,8 @@ def reddit_login():
 @auth_bp.route('/reddit/callback')
 def reddit_callback():
     state = request.args.get('state')
-    if state != session.get('reddit_state'):
+    expected = session.pop('reddit_state', None)
+    if not state or not expected or state != expected:
         return jsonify({'error': 'State mismatch. CSRF attempt detected.'}), 400
 
     code = request.args.get('code')
@@ -162,42 +186,51 @@ def reddit_callback():
         'refresh_token': refresh_token
     }
 
-    # Always use Reddit username as the main identity
+    if not username or username == 'youtube_user':
+        return 'Unsupported account identity.', 403
+    from contextlib import closing
+    try:
+        with closing(get_db_connection()) as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT 1 FROM account_deletion_requests WHERE lower(user_identifier)=lower(%s)", (username,))
+                if cursor.fetchone():
+                    session.clear()
+                    return 'This account is unavailable. Contact support.', 403
+    except Exception:
+        current_app.logger.warning("Account status verification failed")
+        return 'Account status unavailable.', 503
+    try:
+        with closing(get_db_connection()) as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("account-delete:" + username.lower(),))
+                    cursor.execute("SELECT 1 FROM account_deletion_requests WHERE lower(user_identifier)=lower(%s)", (username,))
+                    if cursor.fetchone():
+                        session.clear()
+                        return 'This account is unavailable. Contact support.', 403
+                    cursor.execute("""
+                        INSERT INTO users (reddit_username, reddit_refresh_token)
+                        VALUES (%s, %s)
+                        ON CONFLICT (reddit_username)
+                        DO UPDATE SET reddit_refresh_token = EXCLUDED.reddit_refresh_token
+                    """, (username, refresh_token))
+                    cursor.execute("""
+                        INSERT INTO user_oauth_tokens (user_identifier, reddit_token)
+                        VALUES (%s, %s)
+                        ON CONFLICT (user_identifier) DO UPDATE
+                        SET reddit_token = EXCLUDED.reddit_token, last_updated = CURRENT_TIMESTAMP
+                    """, (username, Json(credentials_dict)))
+    except Exception:
+        current_app.logger.warning("Reddit account persistence failed")
+        session.clear()
+        return 'Unable to connect account. Please retry.', 503
+
+    interface = current_app.session_interface
+    interface.redis.delete(interface.key_prefix + session.sid)
+    session.clear()
+    session.sid = secrets.token_urlsafe(32)
     session['reddit_credentials'] = credentials_dict
     session['user_identifier'] = username
-
-    # Auto-create / update user row
-    try:
-        with get_db_connection() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute("""
-                    INSERT INTO users (reddit_username, reddit_refresh_token)
-                    VALUES (%s, %s)
-                    ON CONFLICT (reddit_username)
-                    DO UPDATE SET reddit_refresh_token = EXCLUDED.reddit_refresh_token
-                    RETURNING id;
-                """, (username, refresh_token))
-                cursor.fetchone()
-
-                # Optional: move YouTube token from 'youtube_user' to real username
-                cursor.execute("""
-                    UPDATE user_oauth_tokens
-                    SET youtube_token = (
-                        SELECT youtube_token FROM user_oauth_tokens
-                        WHERE user_identifier = 'youtube_user'
-                    )
-                    WHERE user_identifier = %s
-                      AND youtube_token IS NULL
-                      AND EXISTS (
-                          SELECT 1 FROM user_oauth_tokens WHERE user_identifier = 'youtube_user'
-                      );
-                """, (username,))
-            conn.commit()
-    except Exception as e:
-        print(f"Error creating/linking user: {e}")
-
-    save_credentials_to_db(username, 'reddit', credentials_dict)
-
     return redirect(url_for('views.dashboard'))
 
 
@@ -208,3 +241,12 @@ def status():
         'reddit_connected': 'reddit_credentials' in session,
         'user_identifier': session.get('user_identifier')
     })
+
+@auth_bp.route('/logout', methods=['POST'])
+def logout():
+    if request.headers.get('Origin') != request.host_url.rstrip('/'):
+        return jsonify({'error': 'Invalid origin'}), 403
+    interface = current_app.session_interface
+    interface.redis.delete(interface.key_prefix + session.sid)
+    session.clear()
+    return redirect(url_for('views.index'), code=303)

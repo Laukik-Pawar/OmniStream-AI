@@ -1,3 +1,4 @@
+import os
 
 import logging
 
@@ -237,6 +238,7 @@ class UnifiedHistoryService:
 
         reddit_history = []
         youtube_history = []
+        youtube_account_id = None
         database_history = []
 
         errors = []
@@ -267,7 +269,7 @@ class UnifiedHistoryService:
                 interactions=raw_reddit,
                 source="reddit",
                 origin="live",
-                timestamp_basis="post_creation_proxy"
+                timestamp_basis="unknown_upvote_time"
             )
 
             source_status["reddit_live"] = (
@@ -294,11 +296,8 @@ class UnifiedHistoryService:
 
             try:
 
-                raw_youtube = (
-                    YouTubeService.fetch_liked_videos(
-                        youtube_credentials,
-                        limit=live_limit
-                    ) or []
+                youtube_account_id, raw_youtube = YouTubeService.fetch_liked_videos(
+                    youtube_credentials, limit=live_limit, include_account=True
                 )
 
                 youtube_history = (
@@ -333,57 +332,33 @@ class UnifiedHistoryService:
         historical_summary = {}
 
         try:
-
-            historical_service = (
-                HistoricalInteractionService()
+            historical_service = HistoricalInteractionService()
+            historical_result = historical_service.fetch_verified_history(
+                user_identifier, history_limit, youtube_account_id
             )
-
-            historical_result = (
-                historical_service.fetch_history(
-                    user_identifier=user_identifier,
-                    limit_per_source=history_limit
-                )
+            database_history = historical_result["interactions"]
+            historical_summary = historical_result["summary"]
+            source_status["database"] = historical_summary["status"]
+            historical_service.store_verified_history(
+                user_identifier, reddit_history + youtube_history, youtube_account_id
             )
-
-            database_history = (
-                historical_result.get(
-                    "interactions", []
-                ) or []
-            )
-
-            historical_summary = (
-                historical_result.get(
-                    "summary", {}
-                )
-            )
-
-            source_status["database"] = (
-                historical_summary.get(
-                    "status", "unknown"
-                )
-            )
-
-            if source_status["database"] != "success":
-
-                errors.append(
-                    "database_history_failed"
-                )
-
         except Exception:
-
-            logger.exception(
-                "Historical data retrieval failed."
-            )
-
+            logger.exception("Trusted history operation failed")
             source_status["database"] = "error"
-
-            errors.append(
-                "database_history_failed"
-            )
+            errors.append("database_history_failed")
 
         # --------------------------------------
         # 5. Merge all retrieved interactions
         # --------------------------------------
+
+        # Preserve detection time for live posts already observed by Lambda.
+        reddit_by_id = {item["post_id"]: item for item in database_history
+                        if item.get("source") == "reddit" and item.get("post_id")}
+        for item in reddit_history:
+            stored = reddit_by_id.get(item.get("post_id"))
+            if stored:
+                item["timestamp"] = stored.get("timestamp")
+                item["timestamp_basis"] = stored.get("timestamp_basis")
 
         combined_history = (
             reddit_history

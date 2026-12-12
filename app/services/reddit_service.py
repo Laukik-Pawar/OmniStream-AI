@@ -132,7 +132,10 @@ class RedditService:
         history_items = []
         try:
             # Example: Fetching user's upvoted posts
-            for submission in self.reddit.user.me().upvoted(limit=limit):
+            account = self.reddit.user.me()
+            if account is None or str(account).lower() != self.reddit_username.lower():
+                raise ValueError('Reddit identity mismatch')
+            for submission in account.upvoted(limit=limit):
                 subreddit_name = str(submission.subreddit)
                 native_genre = REDDIT_GENRE_MAP.get(subreddit_name.lower(), 'General')
                 created_at = datetime.fromtimestamp(
@@ -142,15 +145,18 @@ class RedditService:
                     'post_id': submission.id,
                     'title': submission.title,
                     'content': (submission.selftext or '')[:500],
-                    'url': submission.url,
+                    'url': f'https://www.reddit.com{submission.permalink}',
                     'score': submission.score,
                     'source': 'reddit',
                     'subreddit': subreddit_name,
-                    'timestamp': created_at,
+                    'timestamp': None,
+                    'post_created_at': created_at,
+                    'timestamp_basis': 'unknown_upvote_time',
                     'native_genre': native_genre,
                 })
         except Exception as e:
-            print(f"Error pulling live Reddit history: {e}")
+            logger.error("Live Reddit retrieval failed: %s", type(e).__name__)
+            raise
         return history_items
 
     def ingest_upvoted_posts(self, limit=50):

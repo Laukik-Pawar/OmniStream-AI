@@ -53,7 +53,7 @@
 
             {% endif %}
 
-            <a href="{{ url_for('auth.status') }}" class="btn btn-outline-secondary btn-sm">Connection Status</a>
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#accountSettings">Account settings</button>
 
         </div>
 
@@ -89,7 +89,7 @@
 
             <li class="nav-item" role="presentation">
 
-                <button class="nav-link active" id="temporal-tab" data-bs-toggle="pill" data-bs-target="#temporal-view" type="button" role="tab">
+                <button class="nav-link" id="temporal-tab" data-bs-toggle="pill" data-bs-target="#temporal-view" type="button" role="tab">
 
                     Temporal View (last 14 days)
 
@@ -111,7 +111,7 @@
 
                 <button class="nav-link" id="recommendations-tab" data-bs-toggle="pill" data-bs-target="#recommendations-view" type="button" role="tab">
 
-                    Recommendations(15 feeds of Reddit and 10 for YT)
+                    Legacy Recommendations
 
                 </button>
 
@@ -119,15 +119,15 @@
 
 <li class="nav-item" role="presentation">
     <button
-        class="nav-link"
+        class="nav-link active"
         id="experimental-tab"
         data-bs-toggle="pill"
         data-bs-target="#experimental-view"
         type="button"
         role="tab"
         aria-controls="experimental-view"
-        aria-selected="false">
-        Experimental Feed
+        aria-selected="true">
+        For You
     </button>
 </li>
 
@@ -137,7 +137,7 @@
 
             <!-- TAB 1: Temporal View (By Time of Day) -->
 
-            <div class="tab-pane fade show active" id="temporal-view" role="tabpanel">
+            <div class="tab-pane fade" id="temporal-view" role="tabpanel">
 
                 {% for time_block, items in data.items() %}
 
@@ -199,7 +199,7 @@
 
                                             <div class="card-footer bg-transparent border-0 pt-0 pb-3">
 
-                                                <a href="{{ item.url }}" target="_blank" class="btn btn-sm btn-outline-primary w-100">View Content</a>
+                                                <a href="{{ item.url if item.url and (item.url.startswith('https://') or item.url.startswith('http://')) else '#' }}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-primary w-100">View Content</a>
 
                                             </div>
 
@@ -321,7 +321,7 @@
 
                                         <div class="card shadow-sm flex-shrink-0" style="width: 280px; border-radius: 8px;">
 
-                                            {% if item.image_url %}
+                                            {% if item.image_url and (item.image_url.startswith("https://") or item.image_url.startswith("http://")) %}
 
                                                 <img src="{{ item.image_url }}" class="card-img-top" alt="Preview" style="height: 140px; object-fit: cover; border-top-left-radius: 8px; border-top-right-radius: 8px;">
 
@@ -331,7 +331,7 @@
 
                                                 <h6 class="card-title" style="display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 0.95rem;">
 
-                                                    <a href="{{ item.url }}" target="_blank" class="text-decoration-none text-dark">{{ item.title }}</a>
+                                                    <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer" class="text-decoration-none text-dark">{{ item.title }}</a>
 
                                                 </h6>
 
@@ -380,14 +380,14 @@
             </div>
             
 <!-- TAB 4: Experimental Feed -->
-<div class="tab-pane fade" id="experimental-view" role="tabpanel" aria-labelledby="experimental-tab">
+<div class="tab-pane fade show active" id="experimental-view" role="tabpanel" aria-labelledby="experimental-tab">
     <div class="border-bottom pb-3 mb-4">
         <h4 class="text-primary">Your Personalized Feed</h4>
-        <p class="text-muted">Discover content based on your live Reddit and YouTube interests and stored interaction history.</p>
-        <button type="button" id="generate-experimental-queries" class="btn btn-primary">Generate Personalized Feed</button>
+        <p class="text-muted">Discover content based on your live Reddit and YouTube interests and verified stored interaction history.</p>
+        <button type="button" id="generate-experimental-queries" class="btn btn-primary">Refresh Recommendations</button>
         <button type="button" id="load-saved-feed" class="btn btn-outline-primary">Load Saved Feed</button>
         <button type="button" id="load-feed-history" class="btn btn-outline-secondary">Generation History</button>
-        <div id="experimental-query-status" class="mt-3 text-muted" role="status" aria-live="polite">Ready to generate your feed.</div>
+        <div id="experimental-query-status" class="mt-3 text-muted" role="status" aria-live="polite">Loading your personalized feed…</div>
     </div>
     <div id="experimental-run-history"></div>
     <div id="experimental-query-results"></div>
@@ -435,11 +435,20 @@
 
 <script>
 
+    function escapeLegacy(value) {
+        return String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function legacyUrl(value) {
+        try {
+            const u = new URL(value);
+            return ['https:', 'http:'].includes(u.protocol) && !u.username && !u.password ? u.href : '';
+        } catch { return ''; }
+    }
     const dataByTime = {{ data | tojson if data else '{}' }};
 
     if (dataByTime && Object.keys(dataByTime).length > 0) {
 
-        const timeBlocks = ['night', 'morning', 'afternoon', 'evening'];
+        const timeBlocks = ['Night', 'Morning', 'Afternoon', 'Evening'];
 
         const palette = [
 
@@ -451,9 +460,9 @@
 
         ];
 
-        const genreDataMap = {};
+        const genreDataMap = Object.create(null);
 
-        const genreItemsMap = {};
+        const genreItemsMap = Object.create(null);
 
         timeBlocks.forEach((block, blockIndex) => {
 
@@ -571,19 +580,19 @@
 
                                 <span class="badge bg-${item.source === 'youtube' ? 'danger' : 'warning text-dark'}">
 
-                                    ${item.source.toUpperCase()}
+                                    ${escapeLegacy(item.source.toUpperCase())}
 
                                 </span>
 
-                                <span class="badge bg-secondary text-capitalize">${item.timeBlock}</span>
+                                <span class="badge bg-secondary text-capitalize">${escapeLegacy(item.timeBlock)}</span>
 
                             </div>
 
-                            <h6 class="card-title text-truncate" title="${item.title}">${item.title}</h6>
+                            <h6 class="card-title text-truncate" title="${escapeLegacy(item.title)}">${escapeLegacy(item.title)}</h6>
 
                             <p class="card-text small text-muted" style="display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">
 
-                                ${item.content || 'No description available.'}
+                                ${escapeLegacy(item.content || 'No description available.')}
 
                             </p>
 
@@ -593,7 +602,7 @@
 
                             <div class="card-footer bg-transparent border-0 pt-0 pb-3">
 
-                                <a href="${item.url}" target="_blank" class="btn btn-sm btn-outline-secondary w-100">Open Interaction</a>
+                                <a href="${escapeLegacy(legacyUrl(item.url))}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-secondary w-100">Open Interaction</a>
 
                             </div>
 
@@ -613,7 +622,7 @@
 
                         <button class="accordion-button ${idx !== 0 ? 'collapsed' : ''}" type="button" data-bs-toggle="collapse" data-bs-target="#${collapseId}">
 
-                            <strong>${genre}</strong>
+                            <strong>${escapeLegacy(genre)}</strong>
 
                             <span class="badge bg-primary rounded-pill ms-2">${items.length}</span>
 
@@ -691,9 +700,9 @@
 
                                 card.style.borderRadius = '8px';
 
-                                let imageHtml = item.image_url 
+                                let imageHtml = legacyUrl(item.image_url) 
 
-                                    ? `<img src="${item.image_url}" class="card-img-top" style="height: 140px; object-fit: cover; border-top-left-radius: 8px; border-top-right-radius: 8px;">` 
+                                    ? `<img src="${escapeLegacy(legacyUrl(item.image_url))}" class="card-img-top" style="height: 140px; object-fit: cover; border-top-left-radius: 8px; border-top-right-radius: 8px;">` 
 
                                     : '';
 
@@ -705,19 +714,19 @@
 
                                         <h6 class="card-title" style="display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 0.95rem;">
 
-                                            <a href="${item.url || item.link}" target="_blank" class="text-decoration-none text-dark">${item.title}</a>
+                                            <a href="${escapeLegacy(legacyUrl(item.url || item.link))}" target="_blank" rel="noopener noreferrer" class="text-decoration-none text-dark">${escapeLegacy(item.title)}</a>
 
                                         </h6>
 
                                         <p class="card-text small text-muted" style="display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;">
 
-                                            ${item.snippet}
+                                            ${escapeLegacy(item.snippet)}
 
                                         </p>
 
                                         <div class="mt-auto">
 
-                                            <span class="badge bg-light text-dark border">${item.source_domain || 'Web'}</span>
+                                            <span class="badge bg-light text-dark border">${escapeLegacy(item.source_domain || 'Web')}</span>
 
                                         </div>
 
@@ -938,7 +947,6 @@
         results.append(renderQuality(data));
         const items = Array.isArray(data.candidate_recommendations) ? data.candidate_recommendations : [];
         const queries = Array.isArray(data.queries) ? data.queries : [];
-        if (!data.saved_feed) {
         const metrics = element('div', 'row row-cols-2 row-cols-md-4 g-3 mb-4');
         const count = value => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : 'N/A';
         for (const [label, value] of [
@@ -950,7 +958,7 @@
             ['Current history analyzed', data.processed_interaction_count ?? data.source_count],
             ['Reddit analyzed', data.reddit_count],
             ['YouTube analyzed', data.youtube_count],
-            ['Search interests', queries.length],
+            ['Search interests', data.query_count ?? (Array.isArray(data.queries) ? queries.length : undefined)],
             ['Recommendations', items.length]
         ]) {
             const col = element('div', 'col');
@@ -1009,12 +1017,14 @@
         }
         panel.append(element('p', 'small text-muted mb-1', `Temporal counts: ${count(pref.recent_count)} recent · ${count(pref.long_term_count)} long-term · ${count(pref.historical_count)} historical · ${count(pref.unknown_timestamp_count)} unknown`));
         panel.append(element('p', 'small text-muted mb-0', 'Time windows use available timestamp proxies; weights are preference allocations, not accuracy scores.'));
-        results.append(panel, renderPersistence(data), element('h5', 'mb-3', 'Your search interests'));
+        results.append(panel);
+        if (data.persistent_interest_summary || typeof data.persistent_interests_enabled === 'boolean') results.append(renderPersistence(data));
+        else results.append(element('p', 'text-muted', 'Personalization details were not saved for this run.'));
+        results.append(element('h5', 'mb-3', 'Your search interests'));
         const tags = element('div', 'd-flex flex-wrap gap-2 mb-4');
         for (const query of queries) tags.append(element('span', 'badge rounded-pill bg-light text-dark border p-2 text-wrap', query.query || 'Unknown interest'));
-        if (!queries.length) tags.append(element('p', 'text-muted', 'No search interests generated.'));
+        if (!queries.length) tags.append(element('p', 'text-muted', data.saved_feed && !Array.isArray(data.queries) ? 'Search interests were not saved for this run.' : 'No search interests generated.'));
         results.append(tags);
-        }
         results.append(element('h5', 'mb-3', 'Recommended for you'));
         const grid = element('div', 'row row-cols-1 row-cols-md-2 row-cols-xl-3 g-4 mb-4');
         for (const item of items) {
@@ -1048,7 +1058,7 @@
                 tryNextImage();
             }
             const body = element('div', 'card-body d-flex flex-column gap-2');
-            body.append(element('div', 'small text-muted text-break', `#${item.personalized_rank ?? '–'} · ${item.source_domain || 'Web'}`));
+            body.append(element('div', 'small text-muted text-break', `#${item.personalized_rank ?? '–'} · ${escapeLegacy(item.source_domain || 'Web')}`));
             body.append(element('h6', 'card-title text-break mb-0', item.title || 'Untitled content'));
             body.append(element('p', 'small text-muted text-break mb-1', item.snippet || 'No description available.'));
             body.append(element('p', 'small mb-1 text-break', `Matched interest: ${item.matched_query || 'Personalized interest'}`));
@@ -1066,7 +1076,7 @@
         }
         if (items.length) results.append(grid);
         else results.append(element('div', 'alert alert-info', 'No eligible recommendations were found. Check the diagnostics below or try again later.'));
-        if (data.saved_feed) return;
+        if (data.saved_feed && !data.history_summary) return;
         const diagnostics = element('details', 'card shadow-sm p-3 mb-4');
         diagnostics.append(element('summary', 'fw-semibold', 'Pipeline diagnostics'));
         const pre = element('pre', 'small bg-light p-3 mt-3 mb-0');
@@ -1089,6 +1099,7 @@
     }
     async function api(path, options = {}) {
         const response = await fetch(base + path, {credentials: 'same-origin', cache: 'no-store', ...options});
+        if (response.status === 429) throw new Error('Request limit reached. Please wait at least 30 seconds before refreshing again.');
         if (!(response.headers.get('content-type') || '').includes('application/json')) throw new Error('Unexpected server response. Check your login and server logs.');
         const data = await response.json();
         return {response, data};
@@ -1104,18 +1115,43 @@
         finally { for (const control of [button, loadButton, historyButton]) control.disabled = false; }
     }
     function showSaved(data) {
-        if (data.status === 'no_feed') { setStatus('No saved feed yet. Generate a personalized feed first.'); return; }
-        const run = data.run || {};
+        if (data.status === 'no_feed' && !data.latest_analysis) { setStatus('No saved feed yet. Scheduled accounts receive updates automatically.'); return; }
+        const feed = data.run || null;
+        const run = data.latest_analysis || feed || {};
         results.replaceChildren();
         const panel = element('section', 'card shadow-sm p-3 mb-4');
-        panel.append(element('h6', '', 'Saved personalized feed'),
-            element('p', 'mb-1', `Last updated: ${dateLabel(run.completed_at)}`),
+        panel.append(element('h6', '', 'Latest interest analysis'),
+            element('p', 'mb-1', `Analysis completed: ${dateLabel(run.completed_at)}`),
             element('p', 'small text-muted mb-1', `Run #${run.id ?? '–'} · ${run.trigger_type || 'Unknown trigger'} · ${run.status || 'Unknown status'}`),
-            element('p', 'small mb-0', `${run.interaction_count ?? 'N/A'} analyzed interactions · ${run.profile_count ?? 'N/A'} profiles · ${run.query_count ?? 'N/A'} queries · ${data.total_count ?? 'N/A'} recommendations`));
+            element('p', 'small mb-0', `${run.interaction_count ?? 'N/A'} analyzed interactions · ${run.profile_count ?? 'N/A'} profiles · ${run.query_count ?? 'N/A'} queries · ${run.recommendation_count ?? 'N/A'} recommendations generated in this run`));
         if (run.status === 'partial_success') panel.append(element('p', 'small text-warning mb-0', 'This run completed with partial results.'));
+        panel.append(element('p', 'small mb-0 mt-2', feed
+            ? `Displayed feed: run #${feed.id} · published ${dateLabel(feed.completed_at)} · ${data.total_count ?? 0} recommendations`
+            : 'No recommendations have been published yet.'));
+        if (feed && feed.id !== run.id) panel.append(element('p', 'small text-warning mb-0', 'Showing previous recommendations alongside newer analysis.'));
         results.append(panel);
-        render({saved_feed: true, candidate_recommendations: data.recommendations, evaluation_summary: run.diagnostics?.evaluation_summary});
-        setStatus('Loaded saved recommendations. No new ML generation was requested.');
+        const d = run.diagnostics || {};
+        const snapshot = d.dashboard_snapshot || {};
+        const validCount = n => Number.isSafeInteger(n) && n >= 0;
+        const combined = validCount(d.live_interaction_count) && validCount(d.historical_interaction_count)
+            ? d.live_interaction_count + d.historical_interaction_count : undefined;
+        const unique = validCount(combined) && validCount(d.duplicates_removed) && d.duplicates_removed <= combined
+            ? combined - d.duplicates_removed : undefined;
+        render({
+            reddit_count: d.reddit_count, youtube_count: d.youtube_count,
+            duplicates_removed: d.duplicates_removed,
+            live_interaction_count: d.live_interaction_count,
+            historical_interaction_count: d.historical_interaction_count,
+            processed_interaction_count: run.interaction_count,
+            query_count: run.query_count,
+            combined_interaction_count: combined,
+            unique_interaction_count: unique,
+            ...snapshot,
+            saved_feed: true,
+            candidate_recommendations: data.recommendations,
+            evaluation_summary: (feed?.diagnostics || {}).evaluation_summary
+        });
+        setStatus('Loaded latest saved analysis and available recommendations. No new ML generation was requested.');
     }
     async function loadSavedFeed(automatic = false) {
         setStatus('Loading saved feed…');
@@ -1142,14 +1178,16 @@
         setStatus('Checking recommendation storage configuration…');
         const probe = await api('/feed?limit=1');
         let data;
-        if (probe.response.status === 403 && probe.data.error === 'Recommendation storage is disabled.') {
-            setStatus('Storage disabled. Generating a stateless preview…');
-            data = requireSuccess(await api(previewPath));
+        const options = {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'};
+        const storageDisabled = probe.response.status === 403 && probe.data.error === 'Recommendation storage is disabled.';
+        if (!storageDisabled) requireSuccess(probe);
+        if (storageDisabled || !probe.data.manual_generation_enabled) {
+            setStatus('Generating a preview; saved generation is not enabled for this account.');
+            data = requireSuccess(await api(previewPath, options));
         } else {
-            requireSuccess(probe);
             setStatus('Generating and storing personalized recommendations…');
-            data = requireSuccess(await api('/generate', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}));
-            if (!data.recommendations_published) { setStatus('No new feed published. Previous saved feed retained.'); return; }
+            data = requireSuccess(await api('/generate', options));
+            if (!data.recommendations_published) { await loadSavedFeed(); setStatus('Analysis updated. No new feed published; previous recommendations retained if available.'); return; }
         }
         results.replaceChildren();
         render(data);
@@ -1160,6 +1198,102 @@
 })();
 </script>
 
+<div class="modal fade" id="accountSettings" tabindex="-1" aria-labelledby="accountSettingsTitle" aria-hidden="true">
+<div class="modal-dialog"><div class="modal-content">
+<div class="modal-header"><h2 class="modal-title fs-5" id="accountSettingsTitle">Account settings</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+<div class="modal-body">
+<p>Reddit: {{ user_identifier }}</p>
+<p>YouTube: {{ 'Connected in this session' if session.get('youtube_credentials') else 'Not connected in this session' }}</p>
+<section class="border rounded p-3 mb-3">
+<h3 class="h6">Automatic recommendations</h3>
+<p class="small text-muted">Allow OmniStream to retrieve connected account history, analyze interests and generate recommendations in the background every six hours, subject to API availability. Turning this off stops future scheduled recommendation runs; it does not delete saved data or stop separate history synchronization. An in-progress run may finish.</p>
+<div class="form-check form-switch">
+<input class="form-check-input" type="checkbox" role="switch" id="schedulePreference" disabled>
+<label class="form-check-label" for="schedulePreference">Enable automatic recommendations</label>
+</div>
+<p id="schedulePreferenceStatus" class="small text-muted mb-0 mt-2" role="status" aria-live="polite">Loading preference…</p>
+</section>
+<p><a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Manage Google authorization</a> · <a href="https://www.reddit.com/prefs/apps" target="_blank" rel="noopener noreferrer">Manage Reddit authorization</a></p>
+<p>Revoking access does not automatically delete stored records. To request deletion or stop scheduled processing, contact <a href="mailto:laukik4403@gmail.com?subject=OmniStream%20AI%20data%20deletion%20request">support</a> from your own email account and identify your Reddit username. Never send passwords or tokens.</p>
+{% if account_deletion_enabled %}
+<section class="border border-danger rounded p-3 mb-3">
+<h3 class="h6 text-danger">Delete account</h3>
+<p class="small">Permanently remove stored account data and stop background processing. This does not delete your Reddit or Google account. Revoke external access using the links above.</p>
+<button type="button" id="deleteAccountButton" class="btn btn-outline-danger">Delete my account</button>
+<p id="deleteAccountStatus" role="status" class="small mt-2"></p>
+</section>
+<script>
+document.getElementById('deleteAccountButton').addEventListener('click', async function () {
+    if (prompt('This permanently deletes your OmniStream account data. Type DELETE to confirm.') !== 'DELETE') return;
+    this.disabled = true;
+    const status = document.getElementById('deleteAccountStatus');
+    try {
+        const response = await fetch({{ url_for('dashboard.delete_account') | tojson }}, {
+            method: 'POST', credentials: 'same-origin',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({confirmation: 'DELETE'})
+        });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || 'Deletion unavailable');
+        const manual = Object.values(data.revocation || {}).includes('manual_action_required');
+        alert(manual ? 'Your stored account data was deleted. Automatic revocation could not be confirmed. Remove OmniStream access at myaccount.google.com/connections and reddit.com/prefs/apps.' : 'Your stored account data was deleted. You can review connected apps in your Google and Reddit account settings.');
+        window.location.assign({{ url_for('views.index') | tojson }});
+    } catch (error) {
+        status.textContent = 'Deletion not confirmed. Please contact support or retry.';
+        this.disabled = false;
+    }
+});
+</script>
+{% endif %}
+<p><a href="{{ url_for('views.privacy') }}">Privacy Policy</a> · <a href="{{ url_for('views.terms') }}">Terms of Service</a></p>
+</div><div class="modal-footer"><form method="post" action="{{ url_for('auth.logout') }}"><button type="submit" class="btn btn-outline-danger">Log out</button></form></div>
+</div></div></div>
+<script>
+(() => {
+    const modal = document.getElementById('accountSettings');
+    const toggle = document.getElementById('schedulePreference');
+    const status = document.getElementById('schedulePreferenceStatus');
+    const endpoint = {{ url_for('dashboard.experimental_schedule_preference') | tojson }};
+    let saved = false;
+    let active = false;
+    let busy = false;
+    async function requestPreference(options = {}) {
+        const response = await fetch(endpoint, {credentials: 'same-origin', cache: 'no-store', ...options});
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error('Preference unavailable');
+        return data;
+    }
+    function display(data) {
+        saved = data.enabled === true;
+        active = data.database_enrollment_active === true;
+        toggle.checked = saved;
+        status.textContent = !active ? 'Preference saved separately; the new scheduling system is not active yet.' :
+            saved ? 'Automatic recommendations enabled, subject to service availability.' : 'Automatic recommendations disabled.';
+    }
+    modal.addEventListener('show.bs.modal', async () => {
+        if (busy) return;
+        busy = true;
+        toggle.disabled = true;
+        status.textContent = 'Loading preference…';
+        try { display(await requestPreference()); toggle.disabled = !active; }
+        catch { status.textContent = 'Unable to load preference. Reopen settings to retry.'; }
+        finally { busy = false; }
+    });
+    toggle.addEventListener('change', async () => {
+        if (busy || !active) { toggle.checked = saved; return; }
+        busy = true;
+        toggle.disabled = true;
+        status.textContent = 'Saving preference…';
+        try {
+            display(await requestPreference({method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: toggle.checked})}));
+            toggle.disabled = !active;
+        } catch {
+            toggle.checked = saved;
+            status.textContent = 'Unable to confirm saved preference. Reopen settings to check.';
+        } finally { busy = false; }
+    });
+})();
+</script>
 </body>
 
 </html>
