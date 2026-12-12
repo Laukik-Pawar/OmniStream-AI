@@ -51,6 +51,19 @@ def create_app(config_name=None):
     @app.before_request
     def protect_private_routes():
         endpoint = request.endpoint or ""
+        if session.get("user_identifier") and endpoint != "auth.logout" and os.getenv("ENABLE_ACCOUNT_DELETION", "false").lower() == "true":
+            import psycopg2
+            from contextlib import closing
+            try:
+                with closing(psycopg2.connect(os.environ["DATABASE_URL"], connect_timeout=3)) as conn:
+                    with conn.cursor() as cursor:
+                        cursor.execute("SELECT 1 FROM account_deletion_requests WHERE lower(user_identifier)=lower(%s)", (session["user_identifier"],))
+                        deleted = cursor.fetchone()
+                if deleted:
+                    session.clear()
+                    return redirect(url_for("views.index"), code=303)
+            except Exception:
+                return jsonify({"error": "Account status unavailable"}), 503
         if endpoint not in {"views.dashboard", "views.api_recommendations"} and not endpoint.startswith("dashboard."):
             return
         owner = session.get("user_identifier")
