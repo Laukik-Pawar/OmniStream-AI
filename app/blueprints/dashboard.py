@@ -577,3 +577,42 @@ def experimental_schedule_preference():
     except Exception as exc:
         logging.warning("Schedule preference request failed: %s", type(exc).__name__)
         return experimental_response({"success": False, "error": "Unable to access scheduling preference."}, 500)
+
+
+@dashboard_bp.route("/account/delete", methods=["POST"])
+def delete_account():
+    from contextlib import closing
+    from flask import current_app
+    if os.getenv("ENABLE_ACCOUNT_DELETION", "false").lower() != "true":
+        return experimental_response({"success": False, "error": "Deletion unavailable"}, 503)
+    user = get_experimental_identity()["user_identifier"]
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("confirmation") != "DELETE":
+        return experimental_response({"success": False, "error": "Confirmation required"}, 400)
+    try:
+        with closing(get_db_connection()) as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '5s'")
+                    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("account-delete:" + user.lower(),))
+                    cursor.execute("""
+                        INSERT INTO account_deletion_requests (user_identifier, status)
+                        VALUES (%s, 'processing')
+                        ON CONFLICT (user_identifier) DO UPDATE SET status = 'processing'
+                    """, (user,))
+                    for table in (
+                        "interest_profile_interactions", "personalized_recommendations",
+                        "processed_interactions", "user_interest_profiles",
+                        "recommendation_runs", "item_mappings", "recommendations",
+                        "temporal_clusters", "verified_interactions", "interaction_sync_state",
+                        "recommendation_schedule_preferences", "user_oauth_tokens"
+                    ):
+                        cursor.execute("DELETE FROM " + table + " WHERE lower(user_identifier) = lower(%s)", (user,))
+                    cursor.execute("DELETE FROM reddit_interactions WHERE user_id IN (SELECT id FROM users WHERE lower(reddit_username) = lower(%s))", (user,))
+                    cursor.execute("DELETE FROM users WHERE lower(reddit_username) = lower(%s)", (user,))
+                    cursor.execute("UPDATE account_deletion_requests SET status='completed', completed_at=NOW() WHERE user_identifier=%s", (user,))
+    except Exception:
+        current_app.logger.warning("Account deletion transaction failed")
+        return experimental_response({"success": False, "error": "Deletion could not complete. Retry or contact support."}, 503)
+    session.clear()
+    return experimental_response({"success": True})
