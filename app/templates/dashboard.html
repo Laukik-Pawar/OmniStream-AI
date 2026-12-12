@@ -1115,15 +1115,20 @@
         finally { for (const control of [button, loadButton, historyButton]) control.disabled = false; }
     }
     function showSaved(data) {
-        if (data.status === 'no_feed') { setStatus('No saved feed yet. Scheduled accounts receive updates automatically.'); return; }
-        const run = data.run || {};
+        if (data.status === 'no_feed' && !data.latest_analysis) { setStatus('No saved feed yet. Scheduled accounts receive updates automatically.'); return; }
+        const feed = data.run || null;
+        const run = data.latest_analysis || feed || {};
         results.replaceChildren();
         const panel = element('section', 'card shadow-sm p-3 mb-4');
-        panel.append(element('h6', '', 'Saved personalized feed'),
-            element('p', 'mb-1', `Last updated: ${dateLabel(run.completed_at)}`),
+        panel.append(element('h6', '', 'Latest interest analysis'),
+            element('p', 'mb-1', `Analysis completed: ${dateLabel(run.completed_at)}`),
             element('p', 'small text-muted mb-1', `Run #${run.id ?? '–'} · ${run.trigger_type || 'Unknown trigger'} · ${run.status || 'Unknown status'}`),
-            element('p', 'small mb-0', `${run.interaction_count ?? 'N/A'} analyzed interactions · ${run.profile_count ?? 'N/A'} profiles · ${run.query_count ?? 'N/A'} queries · ${data.total_count ?? 'N/A'} recommendations`));
+            element('p', 'small mb-0', `${run.interaction_count ?? 'N/A'} analyzed interactions · ${run.profile_count ?? 'N/A'} profiles · ${run.query_count ?? 'N/A'} queries · ${run.recommendation_count ?? 'N/A'} recommendations generated in this run`));
         if (run.status === 'partial_success') panel.append(element('p', 'small text-warning mb-0', 'This run completed with partial results.'));
+        panel.append(element('p', 'small mb-0 mt-2', feed
+            ? `Displayed feed: run #${feed.id} · published ${dateLabel(feed.completed_at)} · ${data.total_count ?? 0} recommendations`
+            : 'No recommendations have been published yet.'));
+        if (feed && feed.id !== run.id) panel.append(element('p', 'small text-warning mb-0', 'Showing previous recommendations alongside newer analysis.'));
         results.append(panel);
         const d = run.diagnostics || {};
         const snapshot = d.dashboard_snapshot || {};
@@ -1144,9 +1149,9 @@
             ...snapshot,
             saved_feed: true,
             candidate_recommendations: data.recommendations,
-            evaluation_summary: d.evaluation_summary
+            evaluation_summary: (feed?.diagnostics || {}).evaluation_summary
         });
-        setStatus('Loaded saved recommendations. No new ML generation was requested.');
+        setStatus('Loaded latest saved analysis and available recommendations. No new ML generation was requested.');
     }
     async function loadSavedFeed(automatic = false) {
         setStatus('Loading saved feed…');
@@ -1182,7 +1187,7 @@
         } else {
             setStatus('Generating and storing personalized recommendations…');
             data = requireSuccess(await api('/generate', options));
-            if (!data.recommendations_published) { setStatus('No new feed published. Previous saved feed retained.'); return; }
+            if (!data.recommendations_published) { await loadSavedFeed(); setStatus('Analysis updated. No new feed published; previous recommendations retained if available.'); return; }
         }
         results.replaceChildren();
         render(data);
