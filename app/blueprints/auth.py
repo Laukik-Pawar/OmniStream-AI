@@ -210,3 +210,12 @@ def status():
         'reddit_connected': 'reddit_credentials' in session,
         'user_identifier': session.get('user_identifier')
     })
+
+@auth_bp.route('/logout', methods=['POST'])
+def logout():
+    if request.headers.get('Origin') != request.host_url.rstrip('/'):
+        return jsonify({'error': 'Invalid origin'}), 403
+    interface = current_app.session_interface
+    interface.redis.delete(interface.key_prefix + session.sid)
+    session.clear()
+    return redirect(url_for('views.index'), code=303)
