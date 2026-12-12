@@ -27,6 +27,16 @@ class ScheduledCredentialService:
     # ==========================================
 
     @staticmethod
+    def authorized_users():
+        configured = os.getenv("SCHEDULED_RECOMMENDATION_USERS", "").strip()
+        if not configured:
+            configured = os.getenv("PERSISTENT_INTEREST_TEST_USER", "")
+        return list(dict.fromkeys(
+            name.strip() for name in configured.split(",")
+            if name.strip() and name.strip().lower() != "youtube_user"
+        ))
+
+    @staticmethod
     def validate_configuration(user_identifier):
 
         scheduler_enabled = (
@@ -72,8 +82,7 @@ class ScheduledCredentialService:
 
         if (
             not isinstance(user_identifier, str)
-            or not allowed_user
-            or user_identifier != allowed_user
+            or user_identifier not in ScheduledCredentialService.authorized_users()
             or user_identifier.lower() == "youtube_user"
         ):
             raise PermissionError(
