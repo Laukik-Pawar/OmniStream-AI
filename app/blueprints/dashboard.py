@@ -600,6 +600,10 @@ def delete_account():
                         VALUES (%s, 'processing')
                         ON CONFLICT (user_identifier) DO UPDATE SET status = 'processing'
                     """, (user,))
+                    cursor.execute("SELECT reddit_token, youtube_token FROM user_oauth_tokens WHERE user_identifier=%s", (user,))
+                    tokens = cursor.fetchone() or (None, None)
+                    cursor.execute("SELECT reddit_refresh_token FROM users WHERE reddit_username=%s", (user,))
+                    legacy = cursor.fetchone()
                     for table in (
                         "interest_profile_interactions", "personalized_recommendations",
                         "processed_interactions", "user_interest_profiles",
@@ -614,5 +618,42 @@ def delete_account():
     except Exception:
         current_app.logger.warning("Account deletion transaction failed")
         return experimental_response({"success": False, "error": "Deletion could not complete. Retry or contact support."}, 503)
+    # Revoke after the local transaction commits; provider failures cannot
+    # undo local deletion. Never persist tokens for retries.
+    import requests
+    reddit_tokens = set()
+    for token in (tokens[0], session.get("reddit_credentials")):
+        if isinstance(token, dict) and isinstance(token.get("refresh_token"), str):
+            reddit_tokens.add(token["refresh_token"])
+    if legacy and legacy[0]:
+        reddit_tokens.add(legacy[0])
+    google_tokens = set()
+    for token in (tokens[1], session.get("youtube_credentials")):
+        if isinstance(token, dict):
+            value = token.get("refresh_token") or token.get("token")
+            if isinstance(value, str) and value:
+                google_tokens.add(value)
+    revocation = {"reddit": "not_connected", "google": "not_connected"}
+    for provider, values in (("reddit", reddit_tokens), ("google", google_tokens)):
+        if not values:
+            continue
+        revocation[provider] = "requested"
+        for value in values:
+            try:
+                if provider == "reddit":
+                    response = requests.post(
+                        "https://www.reddit.com/api/v1/revoke_token",
+                        auth=(os.environ["REDDIT_CLIENT_ID"], os.environ["REDDIT_CLIENT_SECRET"]),
+                        data={"token": value, "token_type_hint": "refresh_token"},
+                        headers={"User-Agent": "web:omnistream-ai:v1.0"},
+                        timeout=5, allow_redirects=False)
+                else:
+                    response = requests.post(
+                        "https://oauth2.googleapis.com/revoke",
+                        data={"token": value}, timeout=5, allow_redirects=False)
+                if not 200 <= response.status_code < 300:
+                    revocation[provider] = "manual_action_required"
+            except Exception:
+                revocation[provider] = "manual_action_required"
     session.clear()
-    return experimental_response({"success": True})
+    return experimental_response({"success": True, "revocation": revocation})
