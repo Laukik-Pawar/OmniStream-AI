@@ -48,6 +48,10 @@ def create_app(config_name=None):
     app.register_blueprint(dashboard_bp, url_prefix='/api/dashboard')
     app.register_blueprint(views_bp)
     
+    @app.context_processor
+    def account_feature_flags():
+        return {"account_deletion_enabled": os.getenv("ENABLE_ACCOUNT_DELETION", "false").lower() == "true"}
+
     @app.before_request
     def protect_private_routes():
         endpoint = request.endpoint or ""
