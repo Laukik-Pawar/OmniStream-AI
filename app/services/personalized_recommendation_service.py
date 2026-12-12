@@ -778,8 +778,7 @@ class PersonalizedRecommendationService:
 
         if (
             not storage_enabled
-            or not allowed_user
-            or user_identifier != allowed_user
+            or (trigger_type != "scheduled" and user_identifier != allowed_user)
         ):
 
             return {
