@@ -44,9 +44,11 @@ def validate_scheduler_configuration():
 
     try:
 
-        ScheduledCredentialService.validate_configuration(
-            user_identifier
-        )
+        users = ScheduledCredentialService.authorized_users()
+        if not users:
+            raise PermissionError("No scheduled users configured")
+        for user in users:
+            ScheduledCredentialService.validate_configuration(user)
 
     except PermissionError:
 
@@ -163,7 +165,7 @@ def maintain_recommendation_storage():
 # 3. Generate personalized recommendations
 # ==========================================
 
-def generate_personalized_recommendations():
+def generate_for_user(user_identifier):
 
     from app.services.scheduled_credential_service import (
         ScheduledCredentialService
@@ -172,11 +174,6 @@ def generate_personalized_recommendations():
     from app.services.personalized_recommendation_service import (
         PersonalizedRecommendationService
     )
-
-    user_identifier = os.getenv(
-        "PERSISTENT_INTEREST_TEST_USER",
-        ""
-    ).strip()
 
     # --------------------------------------
     # Load verified credentials
@@ -308,6 +305,26 @@ def generate_personalized_recommendations():
 # 4. Define DAG
 # ==========================================
 
+def generate_personalized_recommendations():
+    from app.services.scheduled_credential_service import ScheduledCredentialService
+
+    completed = failed = skipped = 0
+    for user in ScheduledCredentialService.authorized_users():
+        try:
+            generate_for_user(user)
+            completed += 1
+        except AirflowSkipException:
+            skipped += 1
+        except Exception as exc:
+            failed += 1
+            logger.warning("Scheduled account failed: %s", type(exc).__name__)
+    logger.info("Scheduled batch: completed=%s failed=%s skipped=%s", completed, failed, skipped)
+    if failed:
+        raise RuntimeError("One or more scheduled accounts failed")
+    if not completed:
+        raise AirflowSkipException("No scheduled feeds published")
+
+
 with DAG(
 
     dag_id=DAG_ID,
@@ -356,6 +373,7 @@ with DAG(
 
         python_callable=generate_personalized_recommendations,
 
+        retries=0,
         do_xcom_push=False
     )
 
