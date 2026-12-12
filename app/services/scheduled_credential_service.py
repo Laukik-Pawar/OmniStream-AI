@@ -40,6 +40,10 @@ class ScheduledCredentialService:
                         WHERE p.enabled = TRUE
                           AND t.reddit_token IS NOT NULL
                           AND lower(p.user_identifier) <> 'youtube_user'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM account_deletion_requests d
+                              WHERE d.user_identifier = p.user_identifier
+                          )
                         ORDER BY p.user_identifier
                     """)
                     return [row[0] for row in cursor.fetchall()]
@@ -135,6 +139,10 @@ class ScheduledCredentialService:
                         youtube_token
                     FROM user_oauth_tokens
                     WHERE user_identifier = %s
+                    AND NOT EXISTS (
+                        SELECT 1 FROM account_deletion_requests d
+                        WHERE d.user_identifier = user_oauth_tokens.user_identifier
+                    )
                     LIMIT 1
                     """,
                     (user_identifier,)
