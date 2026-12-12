@@ -932,7 +932,7 @@ class PersonalizedRecommendationService:
 
             if (
                 history_status != "success"
-                or retrieval_status != "success"
+                or retrieval_status not in {"success", "completed"}
                 or persistence_status in (
                     "error",
                     "partial_success",
