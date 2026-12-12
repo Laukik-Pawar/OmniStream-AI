@@ -600,10 +600,10 @@ def delete_account():
                         VALUES (%s, 'processing')
                         ON CONFLICT (user_identifier) DO UPDATE SET status = 'processing'
                     """, (user,))
-                    cursor.execute("SELECT reddit_token, youtube_token FROM user_oauth_tokens WHERE user_identifier=%s", (user,))
-                    tokens = cursor.fetchone() or (None, None)
-                    cursor.execute("SELECT reddit_refresh_token FROM users WHERE reddit_username=%s", (user,))
-                    legacy = cursor.fetchone()
+                    cursor.execute("SELECT reddit_token, youtube_token FROM user_oauth_tokens WHERE lower(user_identifier)=lower(%s)", (user,))
+                    tokens = cursor.fetchall()
+                    cursor.execute("SELECT reddit_refresh_token FROM users WHERE lower(reddit_username)=lower(%s)", (user,))
+                    legacy = cursor.fetchall()
                     for table in (
                         "interest_profile_interactions", "personalized_recommendations",
                         "processed_interactions", "user_interest_profiles",
@@ -622,17 +622,19 @@ def delete_account():
     # undo local deletion. Never persist tokens for retries.
     import requests
     reddit_tokens = set()
-    for token in (tokens[0], session.get("reddit_credentials")):
+    for token in [row[0] for row in tokens] + [session.get("reddit_credentials")]:
         if isinstance(token, dict) and isinstance(token.get("refresh_token"), str):
             reddit_tokens.add(token["refresh_token"])
-    if legacy and legacy[0]:
-        reddit_tokens.add(legacy[0])
+    for row in legacy:
+        if isinstance(row[0], str) and row[0]:
+            reddit_tokens.add(row[0])
     google_tokens = set()
-    for token in (tokens[1], session.get("youtube_credentials")):
+    for token in [row[1] for row in tokens] + [session.get("youtube_credentials")]:
         if isinstance(token, dict):
             value = token.get("refresh_token") or token.get("token")
             if isinstance(value, str) and value:
                 google_tokens.add(value)
+    session.clear()
     revocation = {"reddit": "not_connected", "google": "not_connected"}
     for provider, values in (("reddit", reddit_tokens), ("google", google_tokens)):
         if not values:
@@ -655,5 +657,4 @@ def delete_account():
                     revocation[provider] = "manual_action_required"
             except Exception:
                 revocation[provider] = "manual_action_required"
-    session.clear()
     return experimental_response({"success": True, "revocation": revocation})
