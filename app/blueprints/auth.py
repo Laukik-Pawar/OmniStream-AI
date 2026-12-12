@@ -185,6 +185,17 @@ def reddit_callback():
 
     if not username or username == 'youtube_user':
         return 'Unsupported account identity.', 403
+    from contextlib import closing
+    try:
+        with closing(get_db_connection()) as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT 1 FROM account_deletion_requests WHERE lower(user_identifier)=lower(%s)", (username,))
+                if cursor.fetchone():
+                    session.clear()
+                    return 'This account is unavailable. Contact support.', 403
+    except Exception:
+        current_app.logger.warning("Account status verification failed")
+        return 'Account status unavailable.', 503
     interface = current_app.session_interface
     old_sid = session.sid
     interface.redis.delete(interface.key_prefix + old_sid)
