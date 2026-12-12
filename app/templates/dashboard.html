@@ -53,7 +53,7 @@
 
             {% endif %}
 
-            <a href="{{ url_for('auth.status') }}" class="btn btn-outline-secondary btn-sm">Connection Status</a>
+            <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-toggle="modal" data-bs-target="#accountSettings">Account settings</button>
 
         </div>
 
@@ -1169,6 +1169,17 @@
 })();
 </script>
 
+<div class="modal fade" id="accountSettings" tabindex="-1" aria-labelledby="accountSettingsTitle" aria-hidden="true">
+<div class="modal-dialog"><div class="modal-content">
+<div class="modal-header"><h2 class="modal-title fs-5" id="accountSettingsTitle">Account settings</h2><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+<div class="modal-body">
+<p>Reddit: {{ user_identifier }}</p>
+<p>YouTube: {{ 'Connected in this session' if session.get('youtube_credentials') else 'Not connected in this session' }}</p>
+<p><a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Manage Google authorization</a> · <a href="https://www.reddit.com/prefs/apps" target="_blank" rel="noopener noreferrer">Manage Reddit authorization</a></p>
+<p>Revoking access does not automatically delete stored records. To request deletion or stop scheduled processing, contact <a href="mailto:laukik4403@gmail.com?subject=OmniStream%20AI%20data%20deletion%20request">support</a> from your own email account and identify your Reddit username. Never send passwords or tokens.</p>
+<p><a href="{{ url_for('views.privacy') }}">Privacy Policy</a> · <a href="{{ url_for('views.terms') }}">Terms of Service</a></p>
+</div><div class="modal-footer"><form method="post" action="{{ url_for('auth.logout') }}"><button type="submit" class="btn btn-outline-danger">Log out</button></form></div>
+</div></div></div>
 </body>
 
 </html>
