@@ -533,3 +533,47 @@ def experimental_runs():
             "success": False,
             "error": "Unable to retrieve recommendation history."
         }, 500)
+
+
+@dashboard_bp.route("/experimental/schedule-preference", methods=["GET", "POST"])
+def experimental_schedule_preference():
+    from contextlib import closing
+
+    try:
+        user = get_experimental_identity()["user_identifier"]
+        if request.method == "POST":
+            if request.headers.get("Origin") != request.host_url.rstrip("/") or not request.is_json:
+                return experimental_response({"success": False, "error": "Invalid request."}, 403)
+            payload = request.get_json(silent=True)
+            if not isinstance(payload, dict) or type(payload.get("enabled")) is not bool:
+                return experimental_response({"success": False, "error": "Boolean enabled required."}, 400)
+        with closing(get_db_connection()) as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    if request.method == "POST":
+                        cursor.execute("""
+                            INSERT INTO recommendation_schedule_preferences
+                                (user_identifier, enabled, consented_at, updated_at)
+                            VALUES (%s, %s, CASE WHEN %s THEN NOW() ELSE NULL END, NOW())
+                            ON CONFLICT (user_identifier) DO UPDATE SET
+                                enabled = EXCLUDED.enabled,
+                                consented_at = EXCLUDED.consented_at,
+                                updated_at = NOW()
+                        """, (user, payload["enabled"], payload["enabled"]))
+                    cursor.execute("""
+                        SELECT enabled FROM recommendation_schedule_preferences
+                        WHERE user_identifier = %s
+                    """, (user,))
+                    row = cursor.fetchone()
+        return experimental_response({
+            "success": True,
+            "enabled": bool(row and row[0]),
+            "database_enrollment_active": os.getenv(
+                "ENABLE_DATABASE_SCHEDULED_ENROLLMENT", "false"
+            ).lower() == "true"
+        })
+    except PermissionError:
+        return experimental_response({"success": False, "error": "Connect Reddit again."}, 401)
+    except Exception as exc:
+        logging.warning("Schedule preference request failed: %s", type(exc).__name__)
+        return experimental_response({"success": False, "error": "Unable to access scheduling preference."}, 500)
