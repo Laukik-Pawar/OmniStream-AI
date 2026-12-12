@@ -843,11 +843,7 @@ class PersonalizedRecommendationService:
                 "reddit_credentials"
             ]
 
-            # Live YouTube access remains disabled
-            # for scheduled execution until account
-            # linking and ownership are corrected.
-
-            youtube_credentials = None
+            youtube_credentials = verified_credentials["youtube_credentials"]
 
         # --------------------------------------
         # Initialize recommendation storage
