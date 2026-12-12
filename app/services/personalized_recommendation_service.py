@@ -437,7 +437,8 @@ class PersonalizedRecommendationService:
 
             retrieval_results = retrieve_candidates(
                 queries,
-                results_per_query=results_per_query
+                results_per_query=results_per_query,
+                user_identifier=user_identifier
             )
 
             candidates = retrieval_results["candidates"]
