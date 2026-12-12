@@ -56,7 +56,8 @@ def save_credentials_to_db(user_identifier: str, platform: str, credentials_dict
                     """, (Json(credentials_dict), user_identifier))
             conn.commit()
     except Exception as e:
-        print(f"Database error saving {platform} token for {user_identifier}: {e}")
+        current_app.logger.warning("OAuth credential persistence failed")
+        raise
 
 
 # --- YOUTUBE ROUTES ---
@@ -123,10 +124,12 @@ def oauth2callback():
         return 'Unable to verify YouTube account. Please reconnect.', 502
 
     user_identifier = owner
+    try:
+        save_credentials_to_db(user_identifier, 'youtube', credentials_dict)
+    except Exception:
+        return 'Unable to save YouTube connection. Please retry.', 503
     session['user_identifier'] = user_identifier
     session['youtube_credentials'] = credentials_dict
-
-    save_credentials_to_db(user_identifier, 'youtube', credentials_dict)
 
     return redirect(url_for('views.dashboard'))
 
@@ -196,34 +199,38 @@ def reddit_callback():
     except Exception:
         current_app.logger.warning("Account status verification failed")
         return 'Account status unavailable.', 503
+    try:
+        with closing(get_db_connection()) as conn:
+            with conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("account-delete:" + username.lower(),))
+                    cursor.execute("SELECT 1 FROM account_deletion_requests WHERE lower(user_identifier)=lower(%s)", (username,))
+                    if cursor.fetchone():
+                        session.clear()
+                        return 'This account is unavailable. Contact support.', 403
+                    cursor.execute("""
+                        INSERT INTO users (reddit_username, reddit_refresh_token)
+                        VALUES (%s, %s)
+                        ON CONFLICT (reddit_username)
+                        DO UPDATE SET reddit_refresh_token = EXCLUDED.reddit_refresh_token
+                    """, (username, refresh_token))
+                    cursor.execute("""
+                        INSERT INTO user_oauth_tokens (user_identifier, reddit_token)
+                        VALUES (%s, %s)
+                        ON CONFLICT (user_identifier) DO UPDATE
+                        SET reddit_token = EXCLUDED.reddit_token, last_updated = CURRENT_TIMESTAMP
+                    """, (username, Json(credentials_dict)))
+    except Exception:
+        current_app.logger.warning("Reddit account persistence failed")
+        session.clear()
+        return 'Unable to connect account. Please retry.', 503
+
     interface = current_app.session_interface
-    old_sid = session.sid
-    interface.redis.delete(interface.key_prefix + old_sid)
+    interface.redis.delete(interface.key_prefix + session.sid)
     session.clear()
     session.sid = secrets.token_urlsafe(32)
-    # Always use Reddit username as the main identity
     session['reddit_credentials'] = credentials_dict
     session['user_identifier'] = username
-
-    # Auto-create / update user row
-    try:
-        with get_db_connection() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute("""
-                    INSERT INTO users (reddit_username, reddit_refresh_token)
-                    VALUES (%s, %s)
-                    ON CONFLICT (reddit_username)
-                    DO UPDATE SET reddit_refresh_token = EXCLUDED.reddit_refresh_token
-                    RETURNING id;
-                """, (username, refresh_token))
-                cursor.fetchone()
-
-            conn.commit()
-    except Exception as e:
-        print(f"Error creating/linking user: {e}")
-
-    save_credentials_to_db(username, 'reddit', credentials_dict)
-
     return redirect(url_for('views.dashboard'))
 
 
