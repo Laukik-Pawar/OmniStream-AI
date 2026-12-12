@@ -947,7 +947,6 @@
         results.append(renderQuality(data));
         const items = Array.isArray(data.candidate_recommendations) ? data.candidate_recommendations : [];
         const queries = Array.isArray(data.queries) ? data.queries : [];
-        if (!data.saved_feed) {
         const metrics = element('div', 'row row-cols-2 row-cols-md-4 g-3 mb-4');
         const count = value => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : 'N/A';
         for (const [label, value] of [
@@ -959,7 +958,7 @@
             ['Current history analyzed', data.processed_interaction_count ?? data.source_count],
             ['Reddit analyzed', data.reddit_count],
             ['YouTube analyzed', data.youtube_count],
-            ['Search interests', queries.length],
+            ['Search interests', data.query_count ?? (Array.isArray(data.queries) ? queries.length : undefined)],
             ['Recommendations', items.length]
         ]) {
             const col = element('div', 'col');
@@ -1018,12 +1017,14 @@
         }
         panel.append(element('p', 'small text-muted mb-1', `Temporal counts: ${count(pref.recent_count)} recent · ${count(pref.long_term_count)} long-term · ${count(pref.historical_count)} historical · ${count(pref.unknown_timestamp_count)} unknown`));
         panel.append(element('p', 'small text-muted mb-0', 'Time windows use available timestamp proxies; weights are preference allocations, not accuracy scores.'));
-        results.append(panel, renderPersistence(data), element('h5', 'mb-3', 'Your search interests'));
+        results.append(panel);
+        if (data.persistent_interest_summary || typeof data.persistent_interests_enabled === 'boolean') results.append(renderPersistence(data));
+        else results.append(element('p', 'text-muted', 'Personalization details were not saved for this run.'));
+        results.append(element('h5', 'mb-3', 'Your search interests'));
         const tags = element('div', 'd-flex flex-wrap gap-2 mb-4');
         for (const query of queries) tags.append(element('span', 'badge rounded-pill bg-light text-dark border p-2 text-wrap', query.query || 'Unknown interest'));
-        if (!queries.length) tags.append(element('p', 'text-muted', 'No search interests generated.'));
+        if (!queries.length) tags.append(element('p', 'text-muted', data.saved_feed && !Array.isArray(data.queries) ? 'Search interests were not saved for this run.' : 'No search interests generated.'));
         results.append(tags);
-        }
         results.append(element('h5', 'mb-3', 'Recommended for you'));
         const grid = element('div', 'row row-cols-1 row-cols-md-2 row-cols-xl-3 g-4 mb-4');
         for (const item of items) {
@@ -1075,7 +1076,7 @@
         }
         if (items.length) results.append(grid);
         else results.append(element('div', 'alert alert-info', 'No eligible recommendations were found. Check the diagnostics below or try again later.'));
-        if (data.saved_feed) return;
+        if (data.saved_feed && !data.history_summary) return;
         const diagnostics = element('details', 'card shadow-sm p-3 mb-4');
         diagnostics.append(element('summary', 'fw-semibold', 'Pipeline diagnostics'));
         const pre = element('pre', 'small bg-light p-3 mt-3 mb-0');
@@ -1124,7 +1125,20 @@
             element('p', 'small mb-0', `${run.interaction_count ?? 'N/A'} analyzed interactions · ${run.profile_count ?? 'N/A'} profiles · ${run.query_count ?? 'N/A'} queries · ${data.total_count ?? 'N/A'} recommendations`));
         if (run.status === 'partial_success') panel.append(element('p', 'small text-warning mb-0', 'This run completed with partial results.'));
         results.append(panel);
-        render({saved_feed: true, candidate_recommendations: data.recommendations, evaluation_summary: run.diagnostics?.evaluation_summary});
+        const d = run.diagnostics || {};
+        const snapshot = d.dashboard_snapshot || {};
+        render({
+            reddit_count: d.reddit_count, youtube_count: d.youtube_count,
+            duplicates_removed: d.duplicates_removed,
+            live_interaction_count: d.live_interaction_count,
+            historical_interaction_count: d.historical_interaction_count,
+            processed_interaction_count: run.interaction_count,
+            query_count: run.query_count,
+            ...snapshot,
+            saved_feed: true,
+            candidate_recommendations: data.recommendations,
+            evaluation_summary: d.evaluation_summary
+        });
         setStatus('Loaded saved recommendations. No new ML generation was requested.');
     }
     async function loadSavedFeed(automatic = false) {
