@@ -452,6 +452,7 @@ def experimental_feed():
 
         return experimental_response({
             "success": True,
+            "manual_generation_enabled": experimental_storage_allowed(user_identifier),
             **result
         })
 
