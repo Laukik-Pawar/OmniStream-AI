@@ -1,5 +1,10 @@
 import logging
 import os
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import redis
+from googleapiclient.errors import HttpError
 
 from googleapiclient.discovery import build
 
@@ -25,13 +30,40 @@ class ContentService:
                     cache_discovery=False,
                 )
             except Exception:
-                logger.exception("Failed to initialize Custom Search Service")
+                logger.warning("Failed to initialize Custom Search Service")
         else:
             logger.warning("Google API credentials missing. Search will be disabled.")
+
+    def _quota(self):
+        now = datetime.now(ZoneInfo("America/Los_Angeles"))
+        tomorrow = (now + timedelta(days=1)).date()
+        reset = datetime.combine(tomorrow, datetime.min.time(), tzinfo=now.tzinfo)
+        ttl = max(1, int(reset.timestamp() - now.timestamp()) + 1)
+        client = redis.Redis.from_url(os.getenv("SEARCH_QUOTA_REDIS_URL", "redis://redis:6379/0"), socket_timeout=2, socket_connect_timeout=2)
+        key = "omnistream:cse:global:" + now.date().isoformat()
+        return client, key, ttl
 
     def scrape_content(self, search_term, num_results=5, start=1):
         """Return only unique HTTP(S) results; an unavailable search returns []."""
         if not self.service or not isinstance(search_term, str) or not search_term.strip():
+            return []
+
+        try:
+            client, key, ttl = self._quota()
+            limit = max(0, min(90, int(os.getenv("GOOGLE_CSE_DAILY_BUDGET", "90"))))
+            allowed = client.eval("""
+                if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+                local n = tonumber(redis.call('GET', KEYS[1]) or '0')
+                if n >= tonumber(ARGV[1]) then return 0 end
+                redis.call('INCR', KEYS[1])
+                redis.call('EXPIRE', KEYS[1], ARGV[2])
+                return 1
+            """, 2, key, key + ":blocked", limit, ttl)
+            if not allowed:
+                logger.info("Google Search budget unavailable")
+                return []
+        except Exception:
+            logger.warning("Google Search quota guard unavailable; search skipped")
             return []
 
         try:
@@ -42,8 +74,17 @@ class ContentService:
                 start=max(1, int(start)),
                 safe="active",
             ).execute()
+        except HttpError as exc:
+            status = getattr(exc.resp, "status", None)
+            if status in (403, 429):
+                try:
+                    client.set(key + ":blocked", "1", ex=ttl)
+                except redis.RedisError:
+                    logger.warning("Unable to persist Google Search block")
+            logger.warning("Google Search request failed (HTTP %s)", status)
+            return []
         except Exception:
-            logger.exception("Error fetching Google Custom Search results")
+            logger.warning("Google Search request failed")
             return []
 
         results = []
