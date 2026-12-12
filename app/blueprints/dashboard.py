@@ -264,13 +264,15 @@ def experimental_response(payload, status=200):
 
 @dashboard_bp.route(
     "/experimental/queries",
-    methods=["GET"]
+    methods=["POST"]
 )
 def experimental_queries():
 
     try:
 
         identity = get_experimental_identity()
+        if not request.is_json:
+            return experimental_response({"success": False, "error": "JSON required."}, 400)
 
         service = PersonalizedRecommendationService()
 
@@ -425,9 +427,7 @@ def experimental_feed():
 
         user_identifier = identity["user_identifier"]
 
-        if not experimental_storage_allowed(
-            user_identifier
-        ):
+        if os.getenv("ENABLE_RECOMMENDATION_STORAGE", "false").lower() != "true":
 
             return experimental_response({
                 "success": False,
@@ -490,9 +490,7 @@ def experimental_runs():
 
         user_identifier = identity["user_identifier"]
 
-        if not experimental_storage_allowed(
-            user_identifier
-        ):
+        if os.getenv("ENABLE_RECOMMENDATION_STORAGE", "false").lower() != "true":
 
             return experimental_response({
                 "success": False,
