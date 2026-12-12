@@ -1127,6 +1127,11 @@
         results.append(panel);
         const d = run.diagnostics || {};
         const snapshot = d.dashboard_snapshot || {};
+        const validCount = n => Number.isSafeInteger(n) && n >= 0;
+        const combined = validCount(d.live_interaction_count) && validCount(d.historical_interaction_count)
+            ? d.live_interaction_count + d.historical_interaction_count : undefined;
+        const unique = validCount(combined) && validCount(d.duplicates_removed) && d.duplicates_removed <= combined
+            ? combined - d.duplicates_removed : undefined;
         render({
             reddit_count: d.reddit_count, youtube_count: d.youtube_count,
             duplicates_removed: d.duplicates_removed,
@@ -1134,6 +1139,8 @@
             historical_interaction_count: d.historical_interaction_count,
             processed_interaction_count: run.interaction_count,
             query_count: run.query_count,
+            combined_interaction_count: combined,
+            unique_interaction_count: unique,
             ...snapshot,
             saved_feed: true,
             candidate_recommendations: data.recommendations,
