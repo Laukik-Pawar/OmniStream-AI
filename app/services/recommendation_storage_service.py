@@ -495,6 +495,20 @@ class RecommendationStorageService:
         offset = max(0, int(offset))
 
         with self.transaction() as cursor:
+            cursor.execute("""
+                SELECT * FROM recommendation_runs
+                WHERE user_identifier = %s
+                  AND status IN ('success', 'partial_success')
+                ORDER BY completed_at DESC, id DESC
+                LIMIT 1
+            """, (user_identifier,))
+            latest_analysis = cursor.fetchone()
+            if latest_analysis:
+                latest_analysis = dict(latest_analysis)
+                for field in ("started_at", "completed_at"):
+                    if latest_analysis.get(field):
+                        latest_analysis[field] = latest_analysis[field].isoformat()
+
 
             cursor.execute(
                 """
@@ -518,6 +532,7 @@ class RecommendationStorageService:
 
                 return {
                     "status": "no_feed",
+                    "latest_analysis": latest_analysis,
                     "run": None,
                     "recommendations": [],
                     "total_count": 0,
@@ -578,6 +593,7 @@ class RecommendationStorageService:
 
         return {
             "status": "success",
+            "latest_analysis": latest_analysis,
             "run": run,
             "recommendations": recommendations,
             "total_count": total_count,
