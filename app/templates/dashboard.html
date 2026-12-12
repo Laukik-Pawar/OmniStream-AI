@@ -1199,11 +1199,66 @@
 <div class="modal-body">
 <p>Reddit: {{ user_identifier }}</p>
 <p>YouTube: {{ 'Connected in this session' if session.get('youtube_credentials') else 'Not connected in this session' }}</p>
+<section class="border rounded p-3 mb-3">
+<h3 class="h6">Automatic recommendations</h3>
+<p class="small text-muted">Allow OmniStream to retrieve connected account history, analyze interests and generate recommendations in the background every six hours, subject to API availability. Turning this off stops future scheduled recommendation runs; it does not delete saved data or stop separate history synchronization. An in-progress run may finish.</p>
+<div class="form-check form-switch">
+<input class="form-check-input" type="checkbox" role="switch" id="schedulePreference" disabled>
+<label class="form-check-label" for="schedulePreference">Enable automatic recommendations</label>
+</div>
+<p id="schedulePreferenceStatus" class="small text-muted mb-0 mt-2" role="status" aria-live="polite">Loading preference…</p>
+</section>
 <p><a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Manage Google authorization</a> · <a href="https://www.reddit.com/prefs/apps" target="_blank" rel="noopener noreferrer">Manage Reddit authorization</a></p>
 <p>Revoking access does not automatically delete stored records. To request deletion or stop scheduled processing, contact <a href="mailto:laukik4403@gmail.com?subject=OmniStream%20AI%20data%20deletion%20request">support</a> from your own email account and identify your Reddit username. Never send passwords or tokens.</p>
 <p><a href="{{ url_for('views.privacy') }}">Privacy Policy</a> · <a href="{{ url_for('views.terms') }}">Terms of Service</a></p>
 </div><div class="modal-footer"><form method="post" action="{{ url_for('auth.logout') }}"><button type="submit" class="btn btn-outline-danger">Log out</button></form></div>
 </div></div></div>
+<script>
+(() => {
+    const modal = document.getElementById('accountSettings');
+    const toggle = document.getElementById('schedulePreference');
+    const status = document.getElementById('schedulePreferenceStatus');
+    const endpoint = {{ url_for('dashboard.experimental_schedule_preference') | tojson }};
+    let saved = false;
+    let active = false;
+    let busy = false;
+    async function requestPreference(options = {}) {
+        const response = await fetch(endpoint, {credentials: 'same-origin', cache: 'no-store', ...options});
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error('Preference unavailable');
+        return data;
+    }
+    function display(data) {
+        saved = data.enabled === true;
+        active = data.database_enrollment_active === true;
+        toggle.checked = saved;
+        status.textContent = !active ? 'Preference saved separately; the new scheduling system is not active yet.' :
+            saved ? 'Automatic recommendations enabled, subject to service availability.' : 'Automatic recommendations disabled.';
+    }
+    modal.addEventListener('show.bs.modal', async () => {
+        if (busy) return;
+        busy = true;
+        toggle.disabled = true;
+        status.textContent = 'Loading preference…';
+        try { display(await requestPreference()); toggle.disabled = !active; }
+        catch { status.textContent = 'Unable to load preference. Reopen settings to retry.'; }
+        finally { busy = false; }
+    });
+    toggle.addEventListener('change', async () => {
+        if (busy || !active) { toggle.checked = saved; return; }
+        busy = true;
+        toggle.disabled = true;
+        status.textContent = 'Saving preference…';
+        try {
+            display(await requestPreference({method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: toggle.checked})}));
+            toggle.disabled = !active;
+        } catch {
+            toggle.checked = saved;
+            status.textContent = 'Unable to confirm saved preference. Reopen settings to check.';
+        } finally { busy = false; }
+    });
+})();
+</script>
 </body>
 
 </html>
