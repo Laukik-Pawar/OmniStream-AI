@@ -9,6 +9,7 @@ try:
 except ImportError:
     Flow = None
 import praw
+from googleapiclient.discovery import build
 
 if os.getenv('ALLOW_INSECURE_OAUTH', 'false').lower() == 'true':
     os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
@@ -108,6 +109,18 @@ def oauth2callback():
         'client_secret': credentials.client_secret,
         'scopes': credentials.scopes
     }
+
+    try:
+        youtube = build('youtube', 'v3', credentials=credentials, cache_discovery=False)
+        channels = youtube.channels().list(part='id', mine=True).execute().get('items', [])
+        if len(channels) != 1 or not channels[0].get('id'):
+            return 'Unable to verify a unique YouTube channel.', 400
+        if not credentials.refresh_token:
+            return 'Reconnect YouTube to grant offline access.', 400
+        credentials_dict['channel_id'] = channels[0]['id']
+    except Exception:
+        current_app.logger.warning('YouTube channel verification failed')
+        return 'Unable to verify YouTube account. Please reconnect.', 502
 
     user_identifier = owner
     session['user_identifier'] = user_identifier
