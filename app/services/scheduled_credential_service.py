@@ -28,6 +28,21 @@ class ScheduledCredentialService:
 
     @staticmethod
     def authorized_users():
+        if os.getenv("ENABLE_DATABASE_SCHEDULED_ENROLLMENT", "false").lower() == "true":
+            with closing(psycopg2.connect(os.environ["DATABASE_URL"])) as conn:
+                conn.set_session(readonly=True)
+                with conn.cursor() as cursor:
+                    cursor.execute("""
+                        SELECT p.user_identifier
+                        FROM recommendation_schedule_preferences p
+                        JOIN user_oauth_tokens t
+                          ON t.user_identifier = p.user_identifier
+                        WHERE p.enabled = TRUE
+                          AND t.reddit_token IS NOT NULL
+                          AND lower(p.user_identifier) <> 'youtube_user'
+                        ORDER BY p.user_identifier
+                    """)
+                    return [row[0] for row in cursor.fetchall()]
         configured = os.getenv("SCHEDULED_RECOMMENDATION_USERS", "").strip()
         if not configured:
             configured = os.getenv("PERSISTENT_INTEREST_TEST_USER", "")
