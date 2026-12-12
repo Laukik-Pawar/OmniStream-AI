@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 from datetime import datetime, timedelta
@@ -16,7 +17,8 @@ logger = logging.getLogger(__name__)
 class ContentService:
     """Google Custom Search adapter with consistent, safe result normalization."""
 
-    def __init__(self):
+    def __init__(self, user_identifier=None):
+        self.user_identifier = user_identifier
         self.api_key = os.getenv("GOOGLE_API_KEY")
         self.cse_id = os.getenv("GOOGLE_CSE_ID")
         self.service = None
@@ -51,14 +53,21 @@ class ContentService:
         try:
             client, key, ttl = self._quota()
             limit = max(0, min(90, int(os.getenv("GOOGLE_CSE_DAILY_BUDGET", "90"))))
+            user_limit = max(0, min(limit, int(os.getenv("GOOGLE_CSE_PER_USER_DAILY_BUDGET", "20"))))
+            account = self.user_identifier or "unattributed"
+            user_key = key + ":user:" + hashlib.sha256(account.encode("utf-8")).hexdigest()
             allowed = client.eval("""
                 if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
                 local n = tonumber(redis.call('GET', KEYS[1]) or '0')
                 if n >= tonumber(ARGV[1]) then return 0 end
+                local u = tonumber(redis.call('GET', KEYS[3]) or '0')
+                if u >= tonumber(ARGV[3]) then return 0 end
+                redis.call('INCR', KEYS[3])
+                redis.call('EXPIRE', KEYS[3], ARGV[2])
                 redis.call('INCR', KEYS[1])
                 redis.call('EXPIRE', KEYS[1], ARGV[2])
                 return 1
-            """, 2, key, key + ":blocked", limit, ttl)
+            """, 3, key, key + ":blocked", user_key, limit, ttl, user_limit)
             if not allowed:
                 logger.info("Google Search budget unavailable")
                 return []
