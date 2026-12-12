@@ -778,7 +778,8 @@ class PersonalizedRecommendationService:
 
         if (
             not storage_enabled
-            or (trigger_type != "scheduled" and user_identifier != allowed_user)
+            or (trigger_type != "scheduled" and user_identifier != allowed_user
+                and os.getenv("ENABLE_MULTI_USER_RECOMMENDATION_STORAGE", "false").lower() != "true")
         ):
 
             return {
