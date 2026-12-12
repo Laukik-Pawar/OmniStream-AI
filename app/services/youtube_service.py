@@ -44,6 +44,9 @@ class YouTubeService:
             if len(channel_response["items"]) != 1:
                 raise ValueError("Ambiguous authenticated YouTube channel")
             account_id = channel_response["items"][0]["id"]
+            expected_channel = session_credentials.get("channel_id")
+            if expected_channel and account_id != expected_channel:
+                raise PermissionError("YouTube channel identity mismatch")
             likes_playlist_id = channel_response["items"][0]["contentDetails"]["relatedPlaylists"]["likes"]
 
             # 2. Fetch the items from the "Likes" playlist
@@ -92,7 +95,7 @@ class YouTubeService:
                 })
 
         except Exception as e:
-            logger.error(f"Error fetching YouTube history: {e}")
+            logger.warning("YouTube history retrieval failed: %s", type(e).__name__)
             raise
             
         return (account_id, content_items) if include_account else content_items
