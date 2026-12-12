@@ -4,17 +4,22 @@ x-airflow-common: &airflow-common
     - .env
   environment:
     - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@airflow-postgres/airflow
-    - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=false
+    - AIRFLOW__CORE__FERNET_KEY=${AIRFLOW_FERNET_KEY:?required}
+    - AIRFLOW__CORE__PARALLELISM=1
+    - AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG=1
+    - AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG=1
+    - AIRFLOW__WEBSERVER__WORKERS=1
+    - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD:?required}@airflow-postgres/airflow
+    - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=true
     - AIRFLOW__CORE__LOAD_EXAMPLES=false
     - AIRFLOW__CORE__SECURITY_MANAGER_CLASS=airflow.providers.fab.auth_manager.security_manager.override.FabAirflowSecurityManagerOverride
     - HF_HOME=/tmp/huggingface_cache
     - AIRFLOW_HOME=/app/airflow
     - PYTHONPATH=/app
-    - AIRFLOW__WEBSERVER__SECRET_KEY=your_super_secret_key_here
-    - AIRFLOW__CORE__REMOTE_LOGGING=false
-    - AIRFLOW__CORE__LOGGING_LEVEL=INFO
-    - AIRFLOW__WEBSERVER__EXPOSE_CONFIG=true
+    - AIRFLOW__WEBSERVER__SECRET_KEY=${AIRFLOW_WEBSERVER_SECRET:?required}
+    - AIRFLOW__LOGGING__REMOTE_LOGGING=false
+    - AIRFLOW__LOGGING__LOGGING_LEVEL=INFO
+    - AIRFLOW__WEBSERVER__EXPOSE_CONFIG=false
   volumes:
     - ./dags:/app/airflow/dags
     - hf_cache:/tmp/huggingface_cache
@@ -54,7 +59,7 @@ services:
     image: postgres:13
     environment:
       - POSTGRES_USER=airflow
-      - POSTGRES_PASSWORD=airflow
+      - POSTGRES_PASSWORD=${AIRFLOW_DB_PASSWORD:?required}
       - POSTGRES_DB=airflow
     volumes:
       - airflow_db_data:/var/lib/postgresql/data
