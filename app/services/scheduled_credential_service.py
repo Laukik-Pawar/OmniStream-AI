@@ -116,7 +116,8 @@ class ScheduledCredentialService:
                     """
                     SELECT
                         user_identifier,
-                        reddit_token
+                        reddit_token,
+                        youtube_token
                     FROM user_oauth_tokens
                     WHERE user_identifier = %s
                     LIMIT 1
@@ -250,9 +251,30 @@ class ScheduledCredentialService:
             user_identifier=user_identifier
         )
 
-        # YouTube credentials are intentionally excluded
-        # until account linking is corrected.
         youtube_credentials = None
+        if os.getenv("ENABLE_SCHEDULED_YOUTUBE", "false").lower() == "true":
+            token = row.get("youtube_token")
+            if isinstance(token, dict) and all(
+                isinstance(token.get(key), str) and token[key].strip()
+                for key in ("channel_id", "refresh_token", "client_id", "client_secret")
+            ) and token.get("token_uri") == "https://oauth2.googleapis.com/token":
+                from google.oauth2.credentials import Credentials
+                from google.auth.transport.requests import Request
+                try:
+                    creds = Credentials(
+                        token=None,
+                        refresh_token=token["refresh_token"],
+                        token_uri=token["token_uri"],
+                        client_id=token["client_id"],
+                        client_secret=token["client_secret"],
+                        scopes=["https://www.googleapis.com/auth/youtube.readonly"]
+                    )
+                    creds.refresh(Request())
+                    youtube_credentials = dict(token, token=creds.token)
+                except Exception:
+                    logger.warning("Scheduled YouTube refresh failed; continuing with Reddit")
+            else:
+                logger.info("Scheduled YouTube requires verified channel linking")
 
         logger.info(
             "Scheduled Reddit credential verification completed"
